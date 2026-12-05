@@ -69,3 +69,14 @@ def test_chunks():
     parts = chunks(text, 12000)
     assert all(len(p) <= 12002 for p in parts)
     assert "".join(parts).replace("\n", "") == text.replace("\n", "")
+
+
+def test_news_importance_and_breaking():
+    from analist import news
+    assert news.importance("Major exchange hacked, $200M stolen") >= 3
+    assert news.importance("SON DAKİKA: SPK kripto borsasına yasak getirdi") >= 3
+    assert news.importance("Ethereum price analysis for today") == 0
+    items = [{"baslik": "Exchange hacked", "onem": 3, "kaynak": "a", "url": "u1"},
+             {"baslik": "Exchange hacked!", "onem": 3, "kaynak": "b", "url": "u2"},
+             {"baslik": "Weekly recap", "onem": 0, "kaynak": "c", "url": "u3"}]
+    assert [i["url"] for i in news.breaking(items)] == ["u1"]

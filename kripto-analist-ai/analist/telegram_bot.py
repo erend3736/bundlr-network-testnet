@@ -19,7 +19,7 @@ from pathlib import Path
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import agent, config, learning, library, news, scanner, tracker
+from . import agent, config, learning, library, market_overview, news, scanner, tracker
 from .knowledge import KnowledgeBase
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
@@ -44,8 +44,10 @@ YARDIM = """Kripto Analist AI 🤖
 /iptal 12 — 12 numaralı sinyalin takibini bırak
 /analiz BTC — tek coin için tam analiz + rapor
 /analiz ETH FOMC'ye odaklan — ek talimatla analiz
-/haberler — son haber başlıkları
+/haberler — son haber başlıkları (global + Türkçe)
 /haberler ETF — anahtar kelimeyle filtre
+/piyasa — korku/açgözlülük, BTC hakimiyeti, fonlama oranları
+/kaynaklar — haber kaynaklarının çalışma durumu
 /ogren — kapanan sinyallerden ders çıkar, kurallarını güncelle
 /kurallar — ajanın güncel çalışma kitabı (playbook)
 /istatistik — sinyal başarı oranı ve kâr/zarar (R)
@@ -54,6 +56,7 @@ YARDIM = """Kripto Analist AI 🤖
 📚 Bir PDF/TXT kitap gönderin: okuyup ders çıkarır.
 🔔 Sinyalleri Binance'ten {saniye} saniyede bir izler: alım bölgesinde AL, hedefte SAT, stop'ta ZARARI KES mesajı atar.
 ⏰ Otomatik tarama: {otomatik}
+📰 {kaynak} haber kaynağını {haber_dk} dakikada bir tarar; önemli bir gelişme olursa SON DAKİKA bildirimi atar.
 
 Yatırım tavsiyesi değildir."""
 
@@ -103,7 +106,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _authorized(update):
         return await _deny(update)
     await update.message.reply_text(
-        YARDIM.format(saniye=config.TRACK_SECONDS, otomatik=", ".join(f"{m} her {h:g} saatte" for m, h in AUTO_SCANS.items()) or "kapalı")
+        YARDIM.format(saniye=config.TRACK_SECONDS, kaynak=len(config.NEWS_FEEDS), haber_dk=config.NEWS_MINUTES, otomatik=", ".join(f"{m} her {h:g} saatte" for m, h in AUTO_SCANS.items()) or "kapalı")
     )
 
 
@@ -127,7 +130,7 @@ async def haberler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     def work():
         kb = _kb()
         news.collect(kb)
-        return kb.recent_news(limit=15, keyword=" ".join(context.args) or None)
+        return kb.recent_news(limit=20, keyword=" ".join(context.args) or None)
     rows = await asyncio.to_thread(work)
     if not rows:
         return await update.message.reply_text("Haber bulunamadı.")
@@ -223,6 +226,61 @@ async def iptal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"#{sid} {s['sembol']} takipten çıkarıldı (istatistiğe sayılmaz).")
 
 
+@guarded
+async def piyasa(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    o = await asyncio.to_thread(market_overview.overview)
+    lines = ["🌍 Piyasa genel görünüm"]
+    if isinstance(o.get("korku_acgozluluk"), dict):
+        f = o["korku_acgozluluk"]
+        lines.append(f"Korku/Açgözlülük: {f['bugun']} · dün {f['dun']} · geçen hafta {f['gecen_hafta']}")
+    if isinstance(o.get("genel_piyasa"), dict):
+        g = o["genel_piyasa"]
+        lines.append(f"Toplam piyasa değeri: ${g['toplam_piyasa_degeri_usd']/1e12:.2f} trilyon ({g['24s_degisim_%']:+}% 24s)")
+        lines.append(f"BTC hakimiyeti: %{g['btc_hakimiyeti_%']} · ETH: %{g['eth_hakimiyeti_%']}")
+    if isinstance(o.get("trend_coinler"), list):
+        lines.append("Trend coinler: " + ", ".join(o["trend_coinler"]))
+    if isinstance(o.get("fonlama_oranlari"), dict):
+        lines.append("Fonlama: " + " · ".join(f"{k} {v}" for k, v in o["fonlama_oranlari"].items()))
+    for k, v in o.items():
+        if isinstance(v, str):
+            lines.append(f"⚠️ {k}: {v}")
+    await update.message.reply_text("\n".join(lines))
+
+
+@guarded
+async def kaynaklar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not news.feed_status:
+        await update.message.reply_text("Kaynaklar kontrol ediliyor…")
+        await asyncio.to_thread(lambda: news.collect(_kb()))
+    ok = sorted(n for n, (good, _, _) in news.feed_status.items() if good)
+    bad = sorted((n, m) for n, (good, m, _) in news.feed_status.items() if not good)
+    text = f"✅ Çalışan ({len(ok)}): " + ", ".join(ok)
+    if bad:
+        text += f"\n\n❌ Çalışmayan ({len(bad)}):\n" + "\n".join(f"• {n}: {m}" for n, m in bad)
+    await update.message.reply_text(text[:MAX_MSG])
+
+
+_news_initialized = False
+
+
+async def news_job(context: ContextTypes.DEFAULT_TYPE):
+    """Haberleri sık tara; önemli yeni haberleri SON DAKİKA olarak gönder."""
+    global _news_initialized
+    try:
+        new = await asyncio.to_thread(lambda: news.collect(_kb()))
+    except Exception:
+        log.exception("haber hatası")
+        return
+    if not _news_initialized:  # ilk turda biriken eski haberlerle bildirim yağdırma
+        _news_initialized = True
+        return
+    for it in news.breaking(new):
+        for c in ALLOWED:
+            await context.bot.send_message(
+                chat_id=c, text=f"🚨 SON DAKİKA [{it['kaynak']}]\n{it['baslik']}\n{it['url']}",
+                disable_web_page_preview=True)
+
+
 async def track_job(context: ContextTypes.DEFAULT_TYPE):
     try:
         msgs = await asyncio.to_thread(lambda: tracker.check(_kb()))
@@ -237,7 +295,6 @@ async def track_job(context: ContextTypes.DEFAULT_TYPE):
 async def learn_job(context: ContextTypes.DEFAULT_TYPE):
     def work():
         kb = _kb()
-        news.collect(kb)
         library.read_library(kb)
         return learning.learn_all(kb)
     try:
@@ -284,6 +341,8 @@ def main() -> None:
     app.add_handler(CommandHandler("analiz", analiz, block=False))
     app.add_handler(CommandHandler("firsat", firsat, block=False))
     app.add_handler(CommandHandler("sinyaller", sinyaller))
+    app.add_handler(CommandHandler("piyasa", piyasa, block=False))
+    app.add_handler(CommandHandler("kaynaklar", kaynaklar, block=False))
     app.add_handler(CommandHandler("iptal", iptal))
     app.add_handler(CommandHandler("haberler", haberler, block=False))
     app.add_handler(CommandHandler("ogren", ogren, block=False))
@@ -293,7 +352,8 @@ def main() -> None:
     if ALLOWED:
         jq = app.job_queue
         jq.run_repeating(track_job, interval=config.TRACK_SECONDS, first=10)  # sinyal takibi
-        jq.run_repeating(learn_job, interval=3 * 3600, first=300)   # haber + kitap + öğrenme
+        jq.run_repeating(news_job, interval=config.NEWS_MINUTES * 60, first=30)  # haber + son dakika
+        jq.run_repeating(learn_job, interval=3 * 3600, first=300)   # kitap + öğrenme
         for i, (mode, hours) in enumerate(AUTO_SCANS.items()):
             jq.run_repeating(scan_job, interval=hours * 3600, first=600 + 300 * i, data=mode, name=f"tarama-{mode}")
     log.info("Bot çalışıyor.")

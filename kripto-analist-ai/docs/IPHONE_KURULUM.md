@@ -51,7 +51,9 @@ Artık bot yalnızca size cevap verir (başkaları API kredinizi harcayamaz).
 | `/iptal 12` | 12 numaralı sinyali takipten çıkar |
 | `/analiz BTC` | Tek coin için tam analiz; rapor mesaj + dosya olarak gelir |
 | `/analiz ETH FOMC'ye odaklan` | Ek talimatlı analiz |
-| `/haberler` veya `/haberler ETF` | Son haberler |
+| `/haberler` veya `/haberler ETF` | Son haberler (28 global, makro ve Türkçe kaynak) |
+| `/piyasa` | Korku/Açgözlülük endeksi, BTC hakimiyeti, trend coinler, fonlama oranları |
+| `/kaynaklar` | Hangi haber kaynağının çalıştığı |
 | PDF kitap gönderin | Okur, ders çıkarır |
 | `/ogren` | Kapanan sinyallerden ders çıkarır, kurallarını günceller |
 | `/kurallar` · `/istatistik` | Öğrendikleri, kazanma oranı ve toplam kâr/zarar |
@@ -61,7 +63,8 @@ Binance fiyatını 15 saniyede bir izler ve şu mesajları atar:
 🟢 **AL** (fiyat alım bölgesine geldi) → 💰 **HEDEF 1** (yarısını sat, stop'u girişe çek) →
 🎯 **SAT** (hedef 2) veya 🔴 **ZARARI KES** (stop). Her kapanan sinyalden ders çıkarıp kurallarını günceller.
 
-Bot ayrıca her 4 saatte bir piyasayı kendiliğinden tarar (ayarlanabilir).
+Bot ayrıca her 4 saatte bir piyasayı kendiliğinden tarar (ayarlanabilir) ve haberleri 10 dakikada
+bir kontrol edip önemli bir gelişmede (hack, ETF/SEC kararı, yasak, Fed faiz kararı vb.) 🚨 SON DAKİKA bildirimi atar.
 
 ## Sık sorulanlar
 - **Ayar değiştirmek:** sunucuda `nano /etc/kripto-analist.env` → kaydet → `systemctl restart kripto-analist`
@@ -69,6 +72,8 @@ Bot ayrıca her 4 saatte bir piyasayı kendiliğinden tarar (ayarlanabilir).
     Kısa vadeyi sık taratmak Claude ücretini artırır.
   - `ANALIST_MIN_GUVEN=0.65` → daha az ama daha seçici sinyal.
   - `ANALIST_TARAMA_ADET=120` → hacme göre ilk kaç coin taransın.
+  - `ANALIST_SON_DAKIKA_ESIK=4` → daha az son dakika bildirimi (varsayılan 3).
+  - `ANALIST_EK_KAYNAK=Site Adı|https://site.com/feed` → kendi haber kaynağınızı ekleyin.
 - **Güncellemek:** 5. adımdaki komutu tekrar çalıştırın.
 - **Hata görmek:** `journalctl -u kripto-analist -n 50`
 - **Yatırım tavsiyesi değildir.** Bot emir göndermez.

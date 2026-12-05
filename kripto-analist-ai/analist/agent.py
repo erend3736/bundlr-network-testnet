@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from anthropic import beta_tool
 
-from . import config, llm, market_data, scanner, technical
+from . import config, llm, market_data, market_overview, scanner, technical
 from .tracker import fmt
 from .knowledge import KnowledgeBase
 
@@ -17,7 +17,8 @@ okuduğun kitaplardan ve kendi geçmiş hatalarından öğrendiklerini uygulars�
 Çalışma ilkelerin:
 - Fiyat, indikatör ve seviye rakamlarını yalnızca araçlardan al; asla tahminle rakam yazma.
 - Önce büyük zaman dilimi (1d), sonra 4h ve 1h teknik görünümüne bak.
-- Temel tarafta son haberleri oku; önemli olanları web araması ile doğrula ve güncel gelişmeleri
+- Önce `piyasa_genel` ile genel havaya (korku/açgözlülük, BTC hakimiyeti, fonlama oranları) bak.
+- Temel tarafta son haberleri oku (global kripto, makro/ekonomi ve Türkçe kaynaklar); önemli olanları web araması ile doğrula ve güncel gelişmeleri
   (regülasyon, ETF akışları, makro takvim, borsa/proje olayları, token kilit açılımları) ara.
 - `bilgi_ara` ile ilgili kitap derslerini ve benzer durumlardaki geçmiş hatalarını kontrol et;
   bir dersi kullandığında kaynağını (kitap adı) belirt.
@@ -54,7 +55,7 @@ def build_tools(kb: KnowledgeBase, recorded: list[int]):
 
     @beta_tool
     def son_haberler(anahtar_kelime: str = "", adet: int = 25) -> str:
-        """RSS kaynaklarından toplanmış en son kripto haberlerini döndürür.
+        """Global kripto, ekonomi/makro (Fed, SEC, piyasalar) ve Türkçe kaynaklardan toplanmış en son haberleri döndürür.
 
         Args:
             anahtar_kelime: İsteğe bağlı filtre (örn. 'bitcoin', 'ETF', 'SEC'). Boşsa tüm haberler.
@@ -62,6 +63,11 @@ def build_tools(kb: KnowledgeBase, recorded: list[int]):
         """
         rows = kb.recent_news(limit=max(1, min(adet, 60)), keyword=anahtar_kelime or None)
         return json.dumps(rows, ensure_ascii=False) if rows else "Kayıtlı haber yok; web aramasını kullan."
+
+    @beta_tool
+    def piyasa_genel() -> str:
+        """Piyasanın genel durumu: Korku/Açgözlülük endeksi, toplam piyasa değeri ve 24 saatlik değişim, BTC/ETH hakimiyeti, trend coinler ve BTC/ETH/SOL vadeli fonlama oranları."""
+        return json.dumps(market_overview.overview(), ensure_ascii=False)
 
     @beta_tool
     def bilgi_ara(sorgu: str, tur: str = "") -> str:
@@ -110,7 +116,7 @@ def build_tools(kb: KnowledgeBase, recorded: list[int]):
         recorded.append(pid)
         return f"Kaydedildi: tahmin #{pid}, giriş {giris}, bitiş {bitis}"
 
-    return [teknik_gorunum, son_haberler, bilgi_ara, tahmin_kaydet]
+    return [teknik_gorunum, son_haberler, piyasa_genel, bilgi_ara, tahmin_kaydet]
 
 
 MIN_GUVEN = float(os.getenv("ANALIST_MIN_GUVEN", "0.6"))

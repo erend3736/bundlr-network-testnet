@@ -12,7 +12,7 @@ Ayrıntılı mimari: [docs/TASARIM.md](docs/TASARIM.md)
 
 ## Nasıl çalışır?
 
-1. **Haber tara** — RSS kaynaklarından haberler bilgi tabanına yazılır.
+1. **Haber tara** — 28 global kripto, ekonomi/makro (Fed, SEC) ve Türkçe kaynak 10 dakikada bir taranır; önemli gelişmelerde son dakika bildirimi gelir. Korku/Açgözlülük, BTC hakimiyeti ve fonlama oranları da izlenir.
 2. **Kitap oku** — `kutuphane/` klasöründeki kitaplar bölüm bölüm okunur, uygulanabilir dersler çıkarılır.
 3. **Fırsat taraması** — Borsadaki tüm likit coinler 1m'den 1w'ye kadar zaman dilimlerinde taranır; en iyi adayları Claude derinlemesine inceler ve yalnız güçlü olanlar için alım bölgesi + stop + iki hedefli sinyal verir. Sinyaller 15 saniyede bir izlenir; AL / SAT / ZARARI KES bildirimi gelir.
 4. **Tek coin analizi** — Ajan; çoklu zaman dilimi indikatörleri, haberler, web araması, kitap dersleri ve geçmiş hatalarını birleştirip Markdown rapor yazar ve ölçülebilir bir tahmin kaydeder.
@@ -61,7 +61,8 @@ Raporlar `raporlar/`, bilgi tabanı `veri/bilgi.db` altına yazılır.
 | `analist/tracker.py` | Sinyalleri Binance fiyatıyla 15 saniyede bir izler: AL, hedef 1, SAT, stop olayları |
 | `analist/technical.py` | EMA, RSI, MACD, Bollinger, ATR, destek/direnç, trend rejimi, sinyaller |
 | `analist/market_data.py` | ccxt ile mum ve fiyat verisi |
-| `analist/news.py` | RSS haber toplayıcı |
+| `analist/news.py` | Paralel RSS haber toplayıcı + son dakika önem puanı |
+| `analist/market_overview.py` | Korku/Açgözlülük, toplam piyasa, BTC hakimiyeti, trend coinler, fonlama |
 | `analist/knowledge.py` | SQLite + FTS5 bilgi tabanı (dersler, haberler, tahminler, playbook) |
 | `analist/agent.py` | Claude ajanı + araçlar (teknik görünüm, haberler, bilgi arama, tahmin kaydı, web arama/okuma) |
 | `analist/library.py` | Kitap okuma ve yapılandırılmış ders çıkarma |

@@ -23,7 +23,7 @@ from .knowledge import KnowledgeBase
 
 
 def cycle(kb: KnowledgeBase, symbols: list[str]) -> None:
-    print(f"[döngü] {news.collect(kb)} yeni haber")
+    print(f"[döngü] {len(news.collect(kb))} yeni haber")
     print(f"[döngü] {library.read_library(kb)} yeni kitap dersi")
     learning.learn_all(kb)
     for s in symbols:
@@ -56,7 +56,10 @@ def main() -> None:
 
     kb = KnowledgeBase()
     if args.cmd == "haber-tara":
-        print(f"{news.collect(kb)} yeni haber kaydedildi")
+        new = news.collect(kb)
+        print(f"{len(new)} yeni haber kaydedildi")
+        for name, (ok, msg, _) in sorted(news.feed_status.items()):
+            print(f"  {'✅' if ok else '❌'} {name}: {msg}")
     elif args.cmd == "kitap-oku":
         print(f"{library.read_library(kb, args.klasor)} ders çıkarıldı")
     elif args.cmd == "analiz":
