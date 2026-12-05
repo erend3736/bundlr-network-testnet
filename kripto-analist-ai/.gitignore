@@ -1,0 +1,6 @@
+veri/
+raporlar/
+__pycache__/
+*.pyc
+kutuphane/*
+!kutuphane/README.md
