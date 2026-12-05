@@ -1,4 +1,4 @@
-"""Sinyal takipçisi: açık sinyallerin fiyatını dakikada bir kontrol eder ve olay üretir.
+"""Sinyal takipçisi: açık sinyallerin Binance fiyatını birkaç saniyede bir kontrol eder ve olay üretir.
 
 Yaşam döngüsü (yalnız spot alım / long):
     bekliyor --fiyat alım bölgesine girdi--> aktif            "🟢 AL"
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from . import market_data
+from . import config, market_data
 from .knowledge import KnowledgeBase, now_iso
 
 
@@ -117,9 +117,10 @@ def check(kb: KnowledgeBase) -> list[str]:
         if last is None:
             continue
         high = low = float(last)
-        # Son kontrolden bu yana 1 dakikalık mumların uçlarını da hesaba kat (fitil kaçırmamak için)
+        # Kontroller arasında boşluk olduysa (bot yeniden başladı, ağ kesildi) aradaki 1 dakikalık mumların
+        # uçlarını da hesaba kat; böylece kaçırılan iğneler (fitiller) de yakalanır.
         since = _last_check.get(s["id"])
-        if since:
+        if since and (now - since).total_seconds() > 3 * config.TRACK_SECONDS:
             try:
                 df = market_data.ohlcv(s["sembol"], "1m", limit=10, since_ms=int(since.timestamp() * 1000))
                 if len(df):

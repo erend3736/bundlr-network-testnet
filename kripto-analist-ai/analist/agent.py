@@ -125,7 +125,7 @@ def build_signal_tool(kb: KnowledgeBase, mode: str, created: list[int]):
         sembol: str, zaman_dilimi: str, giris_alt: float, giris_ust: float, stop: float,
         hedef1: float, hedef2: float, sure_saat: int, guven: float, gerekce: str,
     ) -> str:
-        """Bir alım (spot long) fırsatı için al-sat sinyali oluşturur. Sistem fiyatı dakikada bir izler ve kullanıcıya alım bölgesinde AL, hedeflerde SAT, stop'ta ZARARI KES bildirimi gönderir.
+        """Bir alım (spot long) fırsatı için al-sat sinyali oluşturur. Sistem Binance fiyatını birkaç saniyede bir izler ve kullanıcıya alım bölgesinde AL, hedeflerde SAT, stop'ta ZARARI KES bildirimi gönderir.
 
         Args:
             sembol: Borsa paritesi, örn. SOL/USDT.

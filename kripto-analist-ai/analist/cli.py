@@ -1,7 +1,7 @@
 """Komut satırı.
 
     python -m analist.cli firsat [kisa|orta|uzun]          # bütün piyasada al-sat fırsatı
-    python -m analist.cli takip                            # sinyalleri dakikada bir izle
+    python -m analist.cli takip                            # sinyalleri birkaç saniyede bir izle
     python -m analist.cli sinyaller
     python -m analist.cli haber-tara
     python -m analist.cli kitap-oku [--klasor kutuphane]
@@ -70,7 +70,7 @@ def main() -> None:
         while True:
             for msg in tracker.check(kb):
                 print(msg)
-            time.sleep(60)
+            time.sleep(config.TRACK_SECONDS)
     elif args.cmd == "sinyaller":
         for sig in kb.open_signals():
             print(f"#{sig['id']} {sig['sembol']} {sig['durum']} alım {sig['giris_alt']}-{sig['giris_ust']} "

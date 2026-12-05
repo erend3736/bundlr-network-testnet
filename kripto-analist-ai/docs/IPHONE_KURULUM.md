@@ -57,7 +57,7 @@ Artık bot yalnızca size cevap verir (başkaları API kredinizi harcayamaz).
 | `/kurallar` · `/istatistik` | Öğrendikleri, kazanma oranı ve toplam kâr/zarar |
 
 **Sinyal nasıl işler?** Her fırsatta size alım bölgesi, stop, hedef 1 ve hedef 2 gelir. Bot fiyatı
-dakikada bir izler ve şu mesajları atar:
+Binance fiyatını 15 saniyede bir izler ve şu mesajları atar:
 🟢 **AL** (fiyat alım bölgesine geldi) → 💰 **HEDEF 1** (yarısını sat, stop'u girişe çek) →
 🎯 **SAT** (hedef 2) veya 🔴 **ZARARI KES** (stop). Her kapanan sinyalden ders çıkarıp kurallarını günceller.
 

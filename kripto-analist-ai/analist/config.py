@@ -23,6 +23,9 @@ NEWS_FEEDS = {
     "Bitcoin Magazine": "https://bitcoinmagazine.com/.rss/full/",
 }
 
+# Sinyal takibinde fiyat kontrol aralığı (saniye)
+TRACK_SECONDS = max(5, int(os.getenv("ANALIST_TAKIP_SANIYE", "15")))
+
 # Bir playbook kuralının "kanıtlanmış" sayılması için gereken en az tahmin sayısı
 MIN_EVIDENCE = 5
 

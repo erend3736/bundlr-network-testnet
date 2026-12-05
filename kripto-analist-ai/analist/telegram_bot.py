@@ -52,7 +52,7 @@ YARDIM = """Kripto Analist AI 🤖
 /kimlik — Telegram kullanıcı kimliğiniz
 
 📚 Bir PDF/TXT kitap gönderin: okuyup ders çıkarır.
-🔔 Sinyalleri dakikada bir izler: alım bölgesinde AL, hedefte SAT, stop'ta ZARARI KES mesajı atar.
+🔔 Sinyalleri Binance'ten {saniye} saniyede bir izler: alım bölgesinde AL, hedefte SAT, stop'ta ZARARI KES mesajı atar.
 ⏰ Otomatik tarama: {otomatik}
 
 Yatırım tavsiyesi değildir."""
@@ -103,7 +103,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _authorized(update):
         return await _deny(update)
     await update.message.reply_text(
-        YARDIM.format(otomatik=", ".join(f"{m} her {h:g} saatte" for m, h in AUTO_SCANS.items()) or "kapalı")
+        YARDIM.format(saniye=config.TRACK_SECONDS, otomatik=", ".join(f"{m} her {h:g} saatte" for m, h in AUTO_SCANS.items()) or "kapalı")
     )
 
 
@@ -292,7 +292,7 @@ def main() -> None:
     app.add_handler(MessageHandler(filters.Document.ALL, kitap, block=False))
     if ALLOWED:
         jq = app.job_queue
-        jq.run_repeating(track_job, interval=60, first=10)          # sinyal takibi: dakikada bir
+        jq.run_repeating(track_job, interval=config.TRACK_SECONDS, first=10)  # sinyal takibi
         jq.run_repeating(learn_job, interval=3 * 3600, first=300)   # haber + kitap + öğrenme
         for i, (mode, hours) in enumerate(AUTO_SCANS.items()):
             jq.run_repeating(scan_job, interval=hours * 3600, first=600 + 300 * i, data=mode, name=f"tarama-{mode}")

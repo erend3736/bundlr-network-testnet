@@ -78,7 +78,7 @@ gelişme döngüsü bir sonraki analizin davranışını doğrudan değiştirir.
 2. **Ajan:** adayları ek zaman dilimleri, haberler, web araması ve bilgi tabanıyla inceler; en fazla 3
    sinyal verir. `sinyal_ver` aracı kuralları kodla zorlar: doğru sıralama, hedef 1 ≥ 1R ve hedef 2 ≥ 2R,
    güven ≥ `ANALIST_MIN_GUVEN`, alım bölgesi güncel fiyata yakın, aynı coinde tek açık sinyal.
-3. **Takipçi (tracker.py):** dakikada bir fiyat + son 1m mumların uçları kontrol edilir.
+3. **Takipçi (tracker.py):** Binance fiyatı 15 saniyede bir (`ANALIST_TAKIP_SANIYE`) kontrol edilir; kesinti olursa aradaki 1m mumların uçlarına da bakılır.
    bekliyor → AL → (HEDEF 1: yarısını sat, stop girişe) → SAT (hedef 2) / ZARARI KES / süre doldu.
    Aynı adımda hem stop hem hedef görülürse temkinli davranılır (stop sayılır).
 4. **Öğrenme:** her kapanan sinyal R katsayısıyla puanlanır; Claude sonucu gerekçesiyle ve stop sonrası
