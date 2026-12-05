@@ -5,3 +5,4 @@ ccxt>=4.3
 feedparser>=6.0
 pypdf>=4.0
 pydantic>=2.6
+python-telegram-bot[job-queue]>=21

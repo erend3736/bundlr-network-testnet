@@ -8,6 +8,8 @@ borsa/kripto **kitaplarını okuyup ders çıkaran** ve kendi tahminlerini puanl
 
 Ayrıntılı mimari: [docs/TASARIM.md](docs/TASARIM.md)
 
+📱 **iPhone/telefondan kullanmak için:** [docs/IPHONE_KURULUM.md](docs/IPHONE_KURULUM.md) — Telegram botu olarak 7/24 sunucuda çalışır.
+
 ## Nasıl çalışır?
 
 1. **Haber tara** — RSS kaynaklarından haberler bilgi tabanına yazılır.
@@ -59,6 +61,8 @@ Raporlar `raporlar/`, bilgi tabanı `veri/bilgi.db` altına yazılır.
 | `analist/library.py` | Kitap okuma ve yapılandırılmış ders çıkarma |
 | `analist/learning.py` | Tahmin puanlama, hata dersleri, playbook güncelleme |
 | `analist/cli.py` | Komut satırı ve sürekli döngü |
+| `analist/telegram_bot.py` | Telegram botu (telefondan kullanım, otomatik raporlar) |
+| `kur.sh` | Sunucuya tek komutla kurulum (systemd hizmeti) |
 
 ## Test
 
