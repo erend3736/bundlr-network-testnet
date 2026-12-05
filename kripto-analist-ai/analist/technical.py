@@ -123,10 +123,12 @@ def snapshot(df: pd.DataFrame) -> dict:
             "200": round(e200_last, 6) if e200_last is not None else None,
         },
         "rsi14": round(float(r.iloc[-1]), 2),
+        "rsi14_onceki": round(float(r.iloc[-2]), 2),
         "macd": {
             "cizgi": round(float(m_line.iloc[-1]), 6),
             "sinyal": round(float(m_sig.iloc[-1]), 6),
             "histogram": round(hist_now, 6),
+            "histogram_onceki": round(hist_prev, 6),
         },
         "bollinger": {
             "alt": round(float(bb_lo.iloc[-1]), 6),

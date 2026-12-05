@@ -48,6 +48,34 @@ CREATE TABLE IF NOT EXISTS tahminler (
     sonuc TEXT                     -- JSON
 );
 
+-- Al-sat sinyalleri: bekliyor -> aktif -> kapandi (veya iptal)
+CREATE TABLE IF NOT EXISTS sinyaller (
+    id INTEGER PRIMARY KEY,
+    sembol TEXT NOT NULL,
+    mod TEXT NOT NULL,            -- kisa | orta | uzun
+    zaman_dilimi TEXT NOT NULL,   -- sinyalin kurulduğu ana zaman dilimi
+    olusturma TEXT NOT NULL,
+    bitis TEXT NOT NULL,          -- bu saate kadar girilmezse iptal, girildiyse piyasadan kapat
+    olusturma_fiyati REAL NOT NULL,
+    giris_alt REAL NOT NULL,
+    giris_ust REAL NOT NULL,
+    stop REAL NOT NULL,
+    stop_guncel REAL NOT NULL,    -- TP1 sonrası girişe (başa baş) çekilir
+    hedef1 REAL NOT NULL,
+    hedef2 REAL NOT NULL,
+    guven REAL NOT NULL,
+    gerekce TEXT NOT NULL,
+    durum TEXT NOT NULL DEFAULT 'bekliyor',  -- bekliyor | aktif | kapandi | iptal
+    giris_fiyati REAL,
+    giris_zamani TEXT,
+    tp1_vuruldu INTEGER NOT NULL DEFAULT 0,
+    cikis_fiyati REAL,
+    cikis_zamani TEXT,
+    sonuc TEXT,                   -- hedef2 | tp1_basabas | stop | sure_doldu | girilmedi
+    r_katsayi REAL,               -- kazanç / başlangıç riski (R)
+    ders_alindi INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS playbook (
     surum INTEGER PRIMARY KEY,
     icerik TEXT NOT NULL,
@@ -57,10 +85,13 @@ CREATE TABLE IF NOT EXISTS playbook (
 
 DEFAULT_PLAYBOOK = """# Çalışma Kitabı (başlangıç sürümü)
 1. Önce büyük zaman dilimindeki trendi belirle; küçük zaman dilimi sinyallerini ona göre tart.
-2. Her tahminin ölçülebilir bir hedefi ve geçersizlik (stop) seviyesi olsun; risk/ödül < 1.5 ise tahmin yerine "bekle" de.
-3. Haber akışı ile fiyat hareketi çelişiyorsa güveni düşür.
-4. Düşük likidite saatlerinde ve büyük makro veri öncesinde kırılımlara temkinli yaklaş.
-5. Güven değerini kalibre tut: 0.5 = yazı tura, 0.7 üzerini yalnız çok güçlü uyumda kullan.
+2. Her tahminin ölçülebilir bir hedefi ve geçersizlik (stop) seviyesi olsun; ödül/risk < 1.5 ise sinyal verme, "bekle" de.
+3. Stop'u rastgele yüzdeye değil, yapının (son dip/destek) biraz altına ve ATR'ye göre koy.
+4. Kısa vadede (1m-15m) gürültü yüksektir: yalnız üst zaman dilimiyle aynı yöndeki kurulumlara gir.
+5. Haber akışı ile fiyat hareketi çelişiyorsa güveni düşür.
+6. Düşük likidite saatlerinde ve büyük makro veri öncesinde kırılımlara temkinli yaklaş.
+7. Az ama kaliteli sinyal ver: emin olmadığında hiç sinyal vermemek de doğru bir karardır.
+8. Güven değerini kalibre tut: 0.5 = yazı tura, 0.7 üzerini yalnız çok güçlü uyumda kullan.
 """
 
 
@@ -176,6 +207,51 @@ class KnowledgeBase:
             "stop_once_%": round(100 * sum(r["sonuc"] == "gecersiz" for r in rows) / len(rows), 1),
             "brier_skoru": round(brier, 4),  # 0 en iyi, 0.25 = yazı tura
         }
+
+    # ---- sinyaller ----
+    def add_signal(self, **s) -> int:
+        cur = self.db.execute(
+            "INSERT INTO sinyaller(sembol, mod, zaman_dilimi, olusturma, bitis, olusturma_fiyati, giris_alt, giris_ust,"
+            " stop, stop_guncel, hedef1, hedef2, guven, gerekce) VALUES (:sembol, :mod, :zaman_dilimi, :olusturma,"
+            " :bitis, :olusturma_fiyati, :giris_alt, :giris_ust, :stop, :stop, :hedef1, :hedef2, :guven, :gerekce)",
+            {"olusturma": now_iso(), **s},
+        )
+        self.db.commit()
+        return cur.lastrowid
+
+    def signal(self, sid: int) -> dict | None:
+        r = self.db.execute("SELECT * FROM sinyaller WHERE id=?", (sid,)).fetchone()
+        return dict(r) if r else None
+
+    def open_signals(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM sinyaller WHERE durum IN ('bekliyor','aktif') ORDER BY id")]
+
+    def update_signal(self, sid: int, **fields) -> None:
+        cols = ", ".join(f"{k}=:{k}" for k in fields)
+        self.db.execute(f"UPDATE sinyaller SET {cols} WHERE id=:id", {"id": sid, **fields})
+        self.db.commit()
+
+    def signal_stats(self) -> dict:
+        rows = [dict(r) for r in self.db.execute(
+            "SELECT mod, sonuc, r_katsayi FROM sinyaller WHERE durum='kapandi'")]
+        iptal = self.db.execute("SELECT COUNT(*) FROM sinyaller WHERE durum='iptal'").fetchone()[0]
+        if not rows:
+            return {"kapanan_sinyal": 0, "girilmeden_iptal": iptal}
+
+        def summary(rs):
+            wins = [r for r in rs if (r["r_katsayi"] or 0) > 0]
+            return {
+                "adet": len(rs),
+                "kazanma_%": round(100 * len(wins) / len(rs), 1),
+                "ortalama_R": round(sum(r["r_katsayi"] or 0 for r in rs) / len(rs), 2),
+                "toplam_R": round(sum(r["r_katsayi"] or 0 for r in rs), 2),
+            }
+
+        out = {"kapanan_sinyal": len(rows), "girilmeden_iptal": iptal, "genel": summary(rows)}
+        for mod in sorted({r["mod"] for r in rows}):
+            out[mod] = summary([r for r in rows if r["mod"] == mod])
+        return out
 
     # ---- playbook ----
     def playbook(self) -> str | None:

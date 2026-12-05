@@ -44,18 +44,31 @@ Artık bot yalnızca size cevap verir (başkaları API kredinizi harcayamaz).
 | Telegram'a yazın | Ne olur |
 |---|---|
 | `/start` | Komut listesi |
-| `/analiz BTC` | Tam analiz; rapor mesaj + dosya olarak gelir |
+| `/firsat` | Bütün piyasayı tarar, al-sat fırsatı bulur (1 sa / 4 sa grafikler) |
+| `/firsat kisa` | 1, 5 ve 15 dakikalık grafiklerde fırsat |
+| `/firsat uzun` | Günlük grafiklerde fırsat |
+| `/sinyaller` | Takipteki sinyaller |
+| `/iptal 12` | 12 numaralı sinyali takipten çıkar |
+| `/analiz BTC` | Tek coin için tam analiz; rapor mesaj + dosya olarak gelir |
 | `/analiz ETH FOMC'ye odaklan` | Ek talimatlı analiz |
 | `/haberler` veya `/haberler ETF` | Son haberler |
 | PDF kitap gönderin | Okur, ders çıkarır |
-| `/ogren` | Tahminlerini puanlar, kurallarını günceller |
-| `/kurallar` · `/istatistik` | Öğrendikleri ve isabet oranı |
+| `/ogren` | Kapanan sinyallerden ders çıkarır, kurallarını günceller |
+| `/kurallar` · `/istatistik` | Öğrendikleri, kazanma oranı ve toplam kâr/zarar |
 
-Bot ayrıca her 4 saatte bir BTC, ETH ve SOL'u kendiliğinden analiz edip size gönderir.
+**Sinyal nasıl işler?** Her fırsatta size alım bölgesi, stop, hedef 1 ve hedef 2 gelir. Bot fiyatı
+dakikada bir izler ve şu mesajları atar:
+🟢 **AL** (fiyat alım bölgesine geldi) → 💰 **HEDEF 1** (yarısını sat, stop'u girişe çek) →
+🎯 **SAT** (hedef 2) veya 🔴 **ZARARI KES** (stop). Her kapanan sinyalden ders çıkarıp kurallarını günceller.
+
+Bot ayrıca her 4 saatte bir piyasayı kendiliğinden tarar (ayarlanabilir).
 
 ## Sık sorulanlar
 - **Ayar değiştirmek:** sunucuda `nano /etc/kripto-analist.env` → kaydet → `systemctl restart kripto-analist`
-  (örn. `ANALIST_OTOMATIK_SAAT=0` otomatik analizi kapatır, `ANALIST_IZLEME` listesini değiştirir).
+  - `ANALIST_OTOMATIK_TARAMA=kisa:1,orta:4,uzun:24` → hangi vadede kaç saatte bir tarasın (boş = kapalı).
+    Kısa vadeyi sık taratmak Claude ücretini artırır.
+  - `ANALIST_MIN_GUVEN=0.65` → daha az ama daha seçici sinyal.
+  - `ANALIST_TARAMA_ADET=120` → hacme göre ilk kaç coin taransın.
 - **Güncellemek:** 5. adımdaki komutu tekrar çalıştırın.
 - **Hata görmek:** `journalctl -u kripto-analist -n 50`
 - **Yatırım tavsiyesi değildir.** Bot emir göndermez.

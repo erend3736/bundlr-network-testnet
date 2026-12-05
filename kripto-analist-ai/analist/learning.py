@@ -54,6 +54,14 @@ class HataDersi(BaseModel):
     guven_ayari: str = Field(description="Benzer durumda güven nasıl ayarlanmalı")
 
 
+def learn_all(kb: KnowledgeBase) -> int:
+    """Tahminleri puanla + kapanan sinyallerden ders çıkar; yeni ders varsa playbook'u güncelle."""
+    n = evaluate_due(kb) + learn_from_signals(kb)
+    if n:
+        update_playbook(kb)
+    return n
+
+
 def evaluate_due(kb: KnowledgeBase) -> int:
     done = 0
     for p in kb.due_predictions():
@@ -87,6 +95,45 @@ def evaluate_due(kb: KnowledgeBase) -> int:
     return done
 
 
+def learn_from_signals(kb: KnowledgeBase) -> int:
+    """Kapanan (girilmiş) sinyallerin her birinden ders çıkar."""
+    rows = [dict(r) for r in kb.db.execute(
+        "SELECT * FROM sinyaller WHERE durum='kapandi' AND ders_alindi=0 ORDER BY id")]
+    for sig in rows:
+        detail = {k: sig[k] for k in (
+            "sembol", "mod", "zaman_dilimi", "olusturma", "olusturma_fiyati", "giris_alt", "giris_ust", "stop",
+            "hedef1", "hedef2", "guven", "gerekce", "giris_fiyati", "giris_zamani", "tp1_vuruldu",
+            "cikis_fiyati", "cikis_zamani", "sonuc", "r_katsayi")}
+        try:  # stop sonrası fiyat ne yaptı? (stop çok mu dardı anlamak için)
+            after = market_data.ohlcv(sig["sembol"], "1h", limit=48,
+                                      since_ms=int(datetime.fromisoformat(sig["cikis_zamani"]).timestamp() * 1000))
+            detail["cikis_sonrasi_48s"] = {"en_yuksek": float(after["high"].max()), "en_dusuk": float(after["low"].min())}
+        except Exception:
+            pass
+        resp = llm.client().beta.messages.parse(
+            max_tokens=4000,
+            messages=[{"role": "user", "content": (
+                "Verdiğin bir al-sat sinyali kapandı. Sonucu gerekçenle karşılaştır ve Türkçe ders çıkar. "
+                "Stop çok mu dardı/genişti, giriş erken/geç miydi, hedef gerçekçi miydi, kârlıysa şans mıydı? "
+                "R katsayısı: +2R = riskin iki katı kâr, -1R = tam stop.\n\n"
+                + json.dumps(detail, ensure_ascii=False)
+            )}],
+            output_format=HataDersi,
+            **llm.common(effort="medium"),
+        )
+        llm.check(resp)
+        h: HataDersi = resp.parsed_output
+        kb.add_note(
+            "hata_dersi",
+            f"Sinyal sonucu: {sig['sonuc']} ({sig['r_katsayi']:+}R), mod {sig['mod']} {sig['zaman_dilimi']}\n"
+            f"Ne oldu: {h.ne_oldu}\nNeden: {h.neden}\nDers: {h.ders}\nGüven ayarı: {h.guven_ayari}",
+            baslik=h.ders[:120], kaynak=f"sinyal#{sig['id']} {sig['sembol']}",
+        )
+        kb.update_signal(sig["id"], ders_alindi=1)
+        print(f"[ogren] sinyal #{sig['id']} {sig['sembol']}: {sig['sonuc']} {sig['r_katsayi']:+}R — ders çıkarıldı")
+    return len(rows)
+
+
 def update_playbook(kb: KnowledgeBase) -> bool:
     """Hata dersleri + kitap dersleri + istatistiklerle playbook'u yeniden yaz."""
     errors = kb.db.execute(
@@ -104,8 +151,12 @@ def update_playbook(kb: KnowledgeBase) -> bool:
         "daha azsa 'deneme' olarak işaretle. Çürütülen kuralları kaldır, çelişen kuralları birleştir. "
         "En fazla 25 madde, kısa ve uygulanabilir. Yalnızca yeni playbook'u Markdown olarak yaz.\n\n"
         f"## Mevcut playbook\n{kb.playbook()}\n\n"
-        f"## Performans istatistikleri\n{json.dumps(kb.stats(), ensure_ascii=False)}\n\n"
-        "## Tahminlerden çıkarılan dersler (yeniden eskiye)\n"
+        f"## Tahmin istatistikleri\n{json.dumps(kb.stats(), ensure_ascii=False)}\n\n"
+        f"## Sinyal istatistikleri (R = risk birimi; ortalama_R > 0 ise kârlı)\n"
+        f"{json.dumps(kb.signal_stats(), ensure_ascii=False)}\n"
+        "Hangi mod/zaman diliminde zarar ediliyorsa o modda kuralları sıkılaştır (daha yüksek güven, "
+        "daha güçlü teyit) veya o modda sinyal vermeyi bırak.\n\n"
+        "## Tahmin ve sinyallerden çıkarılan dersler (yeniden eskiye)\n"
         + "\n---\n".join(f"{r['kaynak']}: {r['icerik']}" for r in errors)
         + "\n\n## Kitaplardan dersler (başlıklar)\n"
         + "\n".join(f"- ({r['kaynak']}) {r['baslik']}" for r in books)

@@ -64,6 +64,30 @@ gelişme döngüsü bir sonraki analizin davranışını doğrudan değiştirir.
 4. Senaryolar: boğa / ayı / yatay — her biri için tetikleyici ve geçersizlik seviyesi.
 5. Tek bir ölçülebilir tahmin kaydı (`tahmin_kaydet`) + Markdown rapor (`raporlar/`).
 
+### 2.2b Fırsat taraması ve sinyal takibi
+
+| Mod | Ana / üst zaman dilimi | Ek bakış | Sinyal süresi |
+|---|---|---|---|
+| kisa | 5m / 1h | 1m, 15m | 1–24 saat |
+| orta | 1h / 4h | 15m, 1d | 8–120 saat |
+| uzun | 1d / 1w | 4h | 3–30 gün |
+
+1. **Tarayıcı (scanner.py, LLM yok):** borsadaki hacme göre ilk ~120 USDT paritesi (stabil ve kaldıraçlı
+   tokenler hariç) iki zaman diliminde taranır; üst zaman dilimi uyumu, trend, momentum, RSI, sıkışma,
+   hacim ve yakın direnç ile puanlanır. Puanı ≥ 3 olan en iyi 8 aday seçilir.
+2. **Ajan:** adayları ek zaman dilimleri, haberler, web araması ve bilgi tabanıyla inceler; en fazla 3
+   sinyal verir. `sinyal_ver` aracı kuralları kodla zorlar: doğru sıralama, hedef 1 ≥ 1R ve hedef 2 ≥ 2R,
+   güven ≥ `ANALIST_MIN_GUVEN`, alım bölgesi güncel fiyata yakın, aynı coinde tek açık sinyal.
+3. **Takipçi (tracker.py):** dakikada bir fiyat + son 1m mumların uçları kontrol edilir.
+   bekliyor → AL → (HEDEF 1: yarısını sat, stop girişe) → SAT (hedef 2) / ZARARI KES / süre doldu.
+   Aynı adımda hem stop hem hedef görülürse temkinli davranılır (stop sayılır).
+4. **Öğrenme:** her kapanan sinyal R katsayısıyla puanlanır; Claude sonucu gerekçesiyle ve stop sonrası
+   48 saatlik fiyat hareketiyle karşılaştırıp ders çıkarır. Playbook, mod bazında kazanma oranı ve
+   ortalama R'ye göre güncellenir: zarar eden modda kurallar sıkılaşır veya o modda sinyal verilmez.
+
+Sinyaller yalnız spot alım (long) içindir. Hiçbir sistem hatasız değildir; amaç küçük zarar, büyük kâr
+(pozitif ortalama R) ve zamanla iyileşen isabettir.
+
 ### 2.3 Kitap okuma (library.py)
 
 - PDF → `pypdf` ile metin; TXT/MD doğrudan okunur.
@@ -118,7 +142,8 @@ tahmin kaydedilir ──► süre dolar ──► gerçek fiyat çekilir ──�
 ## 5. Yol haritası
 
 1. ✅ İskelet: veri, indikatörler, bilgi tabanı, ajan, kitap okuma, öğrenme döngüsü.
-2. On-chain veri (Glassnode / CryptoQuant API), fonlama oranı & açık pozisyon (ccxt türev uçları).
-3. Geriye dönük test (backtest) ile playbook kurallarını tarihsel veride doğrulama.
-4. Telegram/e-posta bildirimleri, web panosu.
-5. Vektör arama (embedding) ile daha iyi bilgi geri çağırma.
+2. Açığa satış (short) sinyalleri, emir defteri derinliği.
+3. On-chain veri (Glassnode / CryptoQuant API), fonlama oranı & açık pozisyon (ccxt türev uçları).
+4. Geriye dönük test (backtest) ile playbook kurallarını tarihsel veride doğrulama.
+5. ✅ Telegram bildirimleri; web panosu.
+6. Vektör arama (embedding) ile daha iyi bilgi geri çağırma.

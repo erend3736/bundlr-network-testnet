@@ -4,7 +4,8 @@ Ortam değişkenleri:
     TELEGRAM_BOT_TOKEN          @BotFather'ın verdiği anahtar (zorunlu)
     TELEGRAM_IZINLI_KULLANICI   Botu kullanabilecek Telegram kullanıcı kimliği/kimlikleri (virgülle)
                                 Boşsa bot yalnızca /start'a cevap verip kimliğinizi söyler.
-    ANALIST_OTOMATIK_SAAT       Otomatik döngü aralığı, saat (varsayılan 4; 0 = kapalı)
+    ANALIST_OTOMATIK_TARAMA     Otomatik fırsat taraması, "mod:saat" virgülle (varsayılan "orta:4").
+                                Örn. "kisa:1,orta:4,uzun:24". Boş = kapalı.
 
 Çalıştırma:  python -m analist.telegram_bot
 """
@@ -18,7 +19,7 @@ from pathlib import Path
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import agent, config, learning, library, news
+from . import agent, config, learning, library, news, scanner, tracker
 from .knowledge import KnowledgeBase
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
@@ -26,22 +27,33 @@ log = logging.getLogger("analist.bot")
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 ALLOWED = {int(x) for x in os.environ.get("TELEGRAM_IZINLI_KULLANICI", "").replace(" ", "").split(",") if x}
-AUTO_HOURS = float(os.getenv("ANALIST_OTOMATIK_SAAT", "4"))
+AUTO_SCANS = {
+    m.split(":")[0].strip(): float(m.split(":")[1])
+    for m in os.getenv("ANALIST_OTOMATIK_TARAMA", "orta:4").split(",")
+    if ":" in m and m.split(":")[0].strip() in scanner.MODES
+}
+_scan_lock = asyncio.Lock()
 MAX_MSG = 3800  # Telegram sınırı 4096
 
 YARDIM = """Kripto Analist AI 🤖
 
-/analiz BTC — tam analiz + rapor (birkaç dakika sürer)
+/firsat — bütün piyasayı tara, al-sat fırsatı bul (orta vade: 1 sa-4 sa)
+/firsat kisa — 1-5-15 dakikalık grafiklerde fırsat
+/firsat uzun — günlük grafiklerde fırsat
+/sinyaller — takipteki sinyaller ve durumları
+/iptal 12 — 12 numaralı sinyalin takibini bırak
+/analiz BTC — tek coin için tam analiz + rapor
 /analiz ETH FOMC'ye odaklan — ek talimatla analiz
 /haberler — son haber başlıkları
 /haberler ETF — anahtar kelimeyle filtre
-/ogren — süresi dolan tahminleri puanla, kurallarını güncelle
+/ogren — kapanan sinyallerden ders çıkar, kurallarını güncelle
 /kurallar — ajanın güncel çalışma kitabı (playbook)
-/istatistik — tahmin isabet oranı
+/istatistik — sinyal başarı oranı ve kâr/zarar (R)
 /kimlik — Telegram kullanıcı kimliğiniz
 
 📚 Bir PDF/TXT kitap gönderin: okuyup ders çıkarır.
-⏰ Her {saat} saatte bir izleme listesini ({liste}) kendiliğinden analiz eder.
+🔔 Sinyalleri dakikada bir izler: alım bölgesinde AL, hedefte SAT, stop'ta ZARARI KES mesajı atar.
+⏰ Otomatik tarama: {otomatik}
 
 Yatırım tavsiyesi değildir."""
 
@@ -91,7 +103,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _authorized(update):
         return await _deny(update)
     await update.message.reply_text(
-        YARDIM.format(saat=AUTO_HOURS or "—", liste=", ".join(config.WATCHLIST))
+        YARDIM.format(otomatik=", ".join(f"{m} her {h:g} saatte" for m, h in AUTO_SCANS.items()) or "kapalı")
     )
 
 
@@ -126,14 +138,9 @@ async def haberler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @guarded
 async def ogren(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🧠 Tahminler puanlanıyor…")
-    def work():
-        kb = _kb()
-        n = learning.evaluate_due(kb)
-        changed = learning.update_playbook(kb) if n else False
-        return n, changed, kb.stats()
-    n, changed, stats = await asyncio.to_thread(work)
-    msg = f"{n} tahmin değerlendirildi." + (" Kurallar güncellendi, /kurallar ile bakın." if changed else "")
-    await update.message.reply_text(f"{msg}\nİstatistik: {stats}")
+    n = await asyncio.to_thread(lambda: learning.learn_all(_kb()))
+    msg = f"{n} kapanan sinyal/tahminden ders çıkarıldı." + (" Kurallar güncellendi, /kurallar ile bakın." if n else "")
+    await update.message.reply_text(msg)
 
 
 @guarded
@@ -143,15 +150,112 @@ async def kurallar(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @guarded
 async def istatistik(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    s = _kb().stats()
+    kb = _kb()
+    ss = kb.signal_stats()
+    lines = [f"Açık sinyal: {len(kb.open_signals())} · Girilmeden iptal: {ss['girilmeden_iptal']}"]
+    if ss["kapanan_sinyal"]:
+        for name, v in ss.items():
+            if isinstance(v, dict):
+                lines.append(f"{name}: {v['adet']} sinyal · kazanma %{v['kazanma_%']} · ortalama {v['ortalama_R']:+}R · toplam {v['toplam_R']:+}R")
+        lines.append("(1R = stop'a kadar olan risk. Toplam R > 0 ise sinyaller toplamda kârlı.)")
+    else:
+        lines.append("Henüz kapanan sinyal yok.")
+    s = kb.stats()
     if not s.get("degerlendirilen"):
-        return await update.message.reply_text("Henüz puanlanmış tahmin yok. Tahminlerin süresi doldukça dolacak.")
-    await update.message.reply_text(
+        return await update.message.reply_text("\n".join(lines))
+    await update.message.reply_text("\n".join(lines) + "\n\nTek coin tahminleri:\n" +
         f"Puanlanan tahmin: {s['degerlendirilen']}\n"
         f"Yön isabeti: %{s['yon_isabeti_%']}\n"
         f"Önce hedefe ulaşan: %{s['hedef_once_%']} · önce stop olan: %{s['stop_once_%']}\n"
         f"Brier skoru: {s['brier_skoru']} (0 mükemmel, 0.25 yazı-tura)"
     )
+
+
+async def run_scan(bot, chat_ids, mode: str) -> None:
+    if _scan_lock.locked():
+        for c in chat_ids:
+            await bot.send_message(chat_id=c, text="Başka bir tarama sürüyor, bitince tekrar deneyin.")
+        return
+    async with _scan_lock:
+        report, sigs = await asyncio.to_thread(lambda: agent.find_opportunities(_kb(), mode))
+    for c in chat_ids:
+        await bot.send_message(chat_id=c, text=f"🔍 {scanner.MODES[mode]['ad']} taraması\n\n{report}"[:MAX_MSG])
+        for sig in sigs:
+            await bot.send_message(chat_id=c, text=agent.signal_text(sig))
+
+
+@guarded
+async def firsat(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    mode = (context.args[0].lower() if context.args else "orta")
+    if mode not in scanner.MODES:
+        return await update.message.reply_text("Kullanım: /firsat [kisa|orta|uzun]")
+    await update.message.reply_text(
+        f"🔍 {scanner.MODES[mode]['ad']}: bütün piyasa taranıyor, en iyi adaylar inceleniyor… (5-10 dakika)")
+    await run_scan(context.bot, [update.effective_chat.id], mode)
+
+
+@guarded
+async def sinyaller(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    sigs = _kb().open_signals()
+    if not sigs:
+        return await update.message.reply_text("Takipte sinyal yok. /firsat ile tarama yapın.")
+    lines = []
+    for s in sigs:
+        state = "⏳ alım bölgesi bekleniyor" if s["durum"] == "bekliyor" else (
+            "🟢 pozisyonda" + (" (hedef 1 alındı, stop girişte)" if s["tp1_vuruldu"] else ""))
+        lines.append(
+            f"#{s['id']} {s['sembol']} ({s['zaman_dilimi']}) — {state}\n"
+            f"  alım {tracker.fmt(s['giris_alt'])}-{tracker.fmt(s['giris_ust'])} · stop {tracker.fmt(s['stop_guncel'])}"
+            f" · H1 {tracker.fmt(s['hedef1'])} · H2 {tracker.fmt(s['hedef2'])}")
+    await update.message.reply_text("\n".join(lines)[:MAX_MSG])
+
+
+@guarded
+async def iptal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args or not context.args[0].lstrip("#").isdigit():
+        return await update.message.reply_text("Kullanım: /iptal 12")
+    sid = int(context.args[0].lstrip("#"))
+    kb = _kb()
+    s = kb.signal(sid)
+    if not s or s["durum"] not in ("bekliyor", "aktif"):
+        return await update.message.reply_text("Bu numarada açık sinyal yok.")
+    kb.update_signal(sid, durum="iptal", sonuc="kullanici_iptal", cikis_zamani=tracker.now_iso())
+    await update.message.reply_text(f"#{sid} {s['sembol']} takipten çıkarıldı (istatistiğe sayılmaz).")
+
+
+async def track_job(context: ContextTypes.DEFAULT_TYPE):
+    try:
+        msgs = await asyncio.to_thread(lambda: tracker.check(_kb()))
+    except Exception:
+        log.exception("takip hatası")
+        return
+    for m in msgs:
+        for c in ALLOWED:
+            await context.bot.send_message(chat_id=c, text=m)
+
+
+async def learn_job(context: ContextTypes.DEFAULT_TYPE):
+    def work():
+        kb = _kb()
+        news.collect(kb)
+        library.read_library(kb)
+        return learning.learn_all(kb)
+    try:
+        n = await asyncio.to_thread(work)
+        if n:
+            for c in ALLOWED:
+                await context.bot.send_message(chat_id=c, text=f"🧠 {n} sonuçtan ders çıkardım ve kurallarımı güncelledim. /kurallar")
+    except Exception:
+        log.exception("öğrenme hatası")
+
+
+async def scan_job(context: ContextTypes.DEFAULT_TYPE):
+    try:
+        await run_scan(context.bot, list(ALLOWED), context.job.data)
+    except Exception as exc:
+        log.exception("otomatik tarama hatası")
+        for c in ALLOWED:
+            await context.bot.send_message(chat_id=c, text=f"⚠️ Otomatik tarama başarısız: {exc}")
 
 
 @guarded
@@ -169,29 +273,6 @@ async def kitap(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"✅ {name} okundu: {lessons} ders bilgi tabanına eklendi.")
 
 
-async def auto_cycle(context: ContextTypes.DEFAULT_TYPE):
-    """Zamanlanmış döngü: haber → kitap → öğren → izleme listesi analizi → raporları gönder."""
-    def prep():
-        kb = _kb()
-        news.collect(kb)
-        library.read_library(kb)
-        if learning.evaluate_due(kb):
-            learning.update_playbook(kb)
-    try:
-        await asyncio.to_thread(prep)
-    except Exception:
-        log.exception("otomatik döngü hazırlık hatası")
-    for sym in config.WATCHLIST:
-        try:
-            path = await asyncio.to_thread(lambda s=sym: agent.analyze(s, _kb()))
-            for chat_id in ALLOWED:
-                await send_report(context.bot, chat_id, path, f"⏰ Otomatik {sym} analizi")
-        except Exception as exc:
-            log.exception("otomatik analiz hatası")
-            for chat_id in ALLOWED:
-                await context.bot.send_message(chat_id=chat_id, text=f"⚠️ {sym} otomatik analizi başarısız: {exc}")
-
-
 def main() -> None:
     if not TOKEN:
         raise SystemExit("TELEGRAM_BOT_TOKEN ayarlı değil.")
@@ -201,13 +282,20 @@ def main() -> None:
     app.add_handler(CommandHandler(["start", "yardim", "help"], start))
     app.add_handler(CommandHandler("kimlik", kimlik))
     app.add_handler(CommandHandler("analiz", analiz, block=False))
+    app.add_handler(CommandHandler("firsat", firsat, block=False))
+    app.add_handler(CommandHandler("sinyaller", sinyaller))
+    app.add_handler(CommandHandler("iptal", iptal))
     app.add_handler(CommandHandler("haberler", haberler, block=False))
     app.add_handler(CommandHandler("ogren", ogren, block=False))
     app.add_handler(CommandHandler(["kurallar", "playbook"], kurallar))
     app.add_handler(CommandHandler("istatistik", istatistik))
     app.add_handler(MessageHandler(filters.Document.ALL, kitap, block=False))
-    if AUTO_HOURS > 0 and ALLOWED:
-        app.job_queue.run_repeating(auto_cycle, interval=AUTO_HOURS * 3600, first=120)
+    if ALLOWED:
+        jq = app.job_queue
+        jq.run_repeating(track_job, interval=60, first=10)          # sinyal takibi: dakikada bir
+        jq.run_repeating(learn_job, interval=3 * 3600, first=300)   # haber + kitap + öğrenme
+        for i, (mode, hours) in enumerate(AUTO_SCANS.items()):
+            jq.run_repeating(scan_job, interval=hours * 3600, first=600 + 300 * i, data=mode, name=f"tarama-{mode}")
     log.info("Bot çalışıyor.")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 

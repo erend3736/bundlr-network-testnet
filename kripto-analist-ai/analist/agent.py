@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 
 from anthropic import beta_tool
 
-from . import config, llm, market_data, technical
+from . import config, llm, market_data, scanner, technical
+from .tracker import fmt
 from .knowledge import KnowledgeBase
 
 SYSTEM = """Sen deneyimli, disiplinli bir kripto piyasası analistisin. Hem teknik hem temel analiz yaparsın,
@@ -20,8 +22,10 @@ okuduğun kitaplardan ve kendi geçmiş hatalarından öğrendiklerini uygulars�
 - `bilgi_ara` ile ilgili kitap derslerini ve benzer durumlardaki geçmiş hatalarını kontrol et;
   bir dersi kullandığında kaynağını (kitap adı) belirt.
 - Boğa, ayı ve yatay senaryoları tetikleyici ve geçersizlik seviyeleriyle yaz.
-- Analizin sonunda `tahmin_kaydet` aracını tam bir kez çağır. Güvenin düşükse yön "yatay" ve
-  düşük güven ver; kalibrasyonun puanlanacak.
+- Tek sembol analizinde sonunda `tahmin_kaydet` aracını tam bir kez çağır (güvenin düşükse yön
+  "yatay" ve düşük güven ver; kalibrasyonun puanlanacak). Fırsat taramasında bunun yerine
+  `sinyal_ver` kullanılır. Sinyaller yalnız spot alım (long) içindir.
+- Kısa zaman dilimlerinde (1m, 5m, 15m) gürültü çoktur; her zaman üst zaman dilimiyle teyit et.
 - Raporu Türkçe, Markdown olarak yaz: Özet · Teknik Görünüm · Temel/Haber Görünümü ·
   Kitaplardan ve Tecrübeden Dersler · Senaryolar · Tahmin · Riskler. Kaynak bağlantılarını ekle.
 - Bu bir yatırım tavsiyesi değildir; raporun sonuna bunu belirten kısa bir not ekle.
@@ -40,7 +44,7 @@ def build_tools(kb: KnowledgeBase, recorded: list[int]):
 
         Args:
             sembol: Borsa paritesi, örn. BTC/USDT.
-            zaman_dilimi: Mum aralığı: 15m, 1h, 4h, 1d veya 1w.
+            zaman_dilimi: Mum aralığı: 1m, 5m, 15m, 1h, 4h, 1d veya 1w.
         """
         try:
             df = market_data.ohlcv(sembol, zaman_dilimi, limit=300)
@@ -109,9 +113,136 @@ def build_tools(kb: KnowledgeBase, recorded: list[int]):
     return [teknik_gorunum, son_haberler, bilgi_ara, tahmin_kaydet]
 
 
-def analyze(sembol: str, kb: KnowledgeBase, ek_talimat: str = "") -> str:
-    recorded: list[int] = []
-    system = [
+MIN_GUVEN = float(os.getenv("ANALIST_MIN_GUVEN", "0.6"))
+MAX_UZAKLIK = {"kisa": 0.03, "orta": 0.08, "uzun": 0.20}  # alım bölgesinin güncel fiyata en fazla uzaklığı
+
+
+def build_signal_tool(kb: KnowledgeBase, mode: str, created: list[int]):
+    lo_h, hi_h = scanner.MODES[mode]["sure"]
+
+    @beta_tool
+    def sinyal_ver(
+        sembol: str, zaman_dilimi: str, giris_alt: float, giris_ust: float, stop: float,
+        hedef1: float, hedef2: float, sure_saat: int, guven: float, gerekce: str,
+    ) -> str:
+        """Bir alım (spot long) fırsatı için al-sat sinyali oluşturur. Sistem fiyatı dakikada bir izler ve kullanıcıya alım bölgesinde AL, hedeflerde SAT, stop'ta ZARARI KES bildirimi gönderir.
+
+        Args:
+            sembol: Borsa paritesi, örn. SOL/USDT.
+            zaman_dilimi: Kurulumun dayandığı ana zaman dilimi (1m, 5m, 15m, 1h, 4h, 1d).
+            giris_alt: Alım bölgesinin alt sınırı.
+            giris_ust: Alım bölgesinin üst sınırı.
+            stop: Zarar kes seviyesi (alım bölgesinin altında, yapı ve ATR'ye göre).
+            hedef1: İlk kâr alma hedefi (pozisyonun yarısı).
+            hedef2: İkinci kâr alma hedefi (kalan yarı).
+            sure_saat: Sinyalin geçerlilik süresi, saat.
+            guven: Kârla kapanma olasılığı tahmini, 0 ile 1 arası.
+            gerekce: Kısa gerekçe: teknik kurulum, temel/haber durumu, kullanılan dersler.
+        """
+        if not (stop < giris_alt <= giris_ust < hedef1 < hedef2):
+            return "HATA: sıralama stop < giris_alt <= giris_ust < hedef1 < hedef2 olmalı."
+        mid = (giris_alt + giris_ust) / 2
+        risk = mid - stop
+        rr1, rr2 = (hedef1 - mid) / risk, (hedef2 - mid) / risk
+        if rr1 < 1.0 or rr2 < 2.0:
+            return f"REDDEDİLDİ: ödül/risk yetersiz (hedef1 {rr1:.2f}R, hedef2 {rr2:.2f}R; en az 1R ve 2R gerekli)."
+        if guven < MIN_GUVEN:
+            return f"REDDEDİLDİ: güven {guven} < en az {MIN_GUVEN}. Emin değilsen sinyal verme."
+        if not lo_h <= sure_saat <= hi_h:
+            return f"HATA: bu modda sure_saat {lo_h}-{hi_h} arasında olmalı."
+        if any(s["sembol"] == sembol for s in kb.open_signals()):
+            return f"REDDEDİLDİ: {sembol} için zaten açık bir sinyal var."
+        price = market_data.last_price(sembol)
+        if abs(mid / price - 1) > MAX_UZAKLIK[mode]:
+            return f"HATA: alım bölgesi güncel fiyattan ({price}) çok uzak; bu modda en fazla %{MAX_UZAKLIK[mode]*100:.0f}."
+        bitis = (datetime.now(timezone.utc) + timedelta(hours=sure_saat)).isoformat(timespec="seconds")
+        sid = kb.add_signal(
+            sembol=sembol, mod=mode, zaman_dilimi=zaman_dilimi, bitis=bitis, olusturma_fiyati=price,
+            giris_alt=giris_alt, giris_ust=giris_ust, stop=stop, hedef1=hedef1, hedef2=hedef2,
+            guven=guven, gerekce=gerekce,
+        )
+        created.append(sid)
+        return f"Sinyal #{sid} oluşturuldu ve takibe alındı (güncel fiyat {price}, hedef1 {rr1:.1f}R, hedef2 {rr2:.1f}R)."
+
+    return sinyal_ver
+
+
+FIRSAT_TALIMAT = """Görev: FIRSAT TARAMASI ({mod_ad}).
+Tarayıcı borsadaki {n} likit pariteyi taradı; kural tabanlı puanı en yüksek adaylar aşağıda.
+Her adayı ana zaman dilimi ({ana}) dışında {ek} ve üst zaman dilimi ({ust}) ile de incele,
+önemli adaylarda haberlere ve web aramasına bak, bilgi tabanındaki dersleri kontrol et.
+
+Sonra yalnızca gerçekten güçlü olan en fazla 3 fırsat için `sinyal_ver` aracını çağır.
+Hiçbiri yeterince iyi değilse sinyal verme — bu da doğru bir karardır.
+Stop'u yapının altına koy; hedefleri dirençlere göre seç. Reddedilen sinyali kuralları
+esnetmek için zorlamaya çalışma.
+
+Raporu kısa tut (Telegram'da okunacak): her incelenen aday için 1-2 satır karar
+(neden sinyal verildi / verilmedi), sonra verilen sinyallerin özeti. Yatırım tavsiyesi
+olmadığını belirten tek satırlık notla bitir.
+
+Sinyal performansın şimdiye kadar: {istatistik}
+
+Adaylar:
+{adaylar}"""
+
+
+def find_opportunities(kb: KnowledgeBase, mode: str = "orta") -> tuple[str, list[dict]]:
+    """Tüm piyasayı tara, en iyi adayları Claude'a incelet, sinyalleri oluştur.
+
+    Dönüş: (kısa rapor metni, oluşturulan sinyaller)
+    """
+    cfg = scanner.MODES[mode]
+    uni = scanner.universe()
+    cands = scanner.scan(mode, symbols=uni)
+    if not cands:
+        return f"{cfg['ad']}: {len(uni)} parite tarandı, eşiği geçen aday yok. Sinyal verilmedi.", []
+    compact = [
+        {"sembol": c["sembol"], "puan": c["puan"], "nedenler": c["nedenler"], "ust_trend": c["ust_trend"],
+         cfg["ana"]: {k: c["ana"][k] for k in ("fiyat", "trend_rejimi", "ema", "rsi14", "macd", "atr_%",
+                                              "hacim_orani", "seviyeler", "sinyaller")}}
+        for c in cands
+    ]
+    created: list[int] = []
+    tools = [*build_tools(kb, []), build_signal_tool(kb, mode, created), *SERVER_TOOLS]
+    tools = [t for t in tools if getattr(t, "name", None) != "tahmin_kaydet"]
+    user = FIRSAT_TALIMAT.format(
+        mod_ad=cfg["ad"], n=len(uni), ana=cfg["ana"], ek=", ".join(cfg["ek"]), ust=cfg["ust"],
+        istatistik=json.dumps(kb.signal_stats(), ensure_ascii=False),
+        adaylar=json.dumps(compact, ensure_ascii=False),
+    )
+    runner = llm.client().beta.messages.tool_runner(
+        max_tokens=16000,
+        system=_system(kb),
+        tools=tools,
+        messages=[{"role": "user", "content": f"Tarih: {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC\n\n{user}"}],
+        max_iterations=40,
+        **llm.common(effort="high"),
+    )
+    final = runner.until_done()
+    llm.check(final)
+    report = llm.text_of(final)
+    kb.add_note("rapor", report, baslik=f"Fırsat taraması {mode} {datetime.now(timezone.utc):%Y-%m-%d %H:%M}", kaynak=mode)
+    return report, [kb.signal(i) for i in created]
+
+
+def signal_text(s: dict) -> str:
+    mid = (s["giris_alt"] + s["giris_ust"]) / 2
+    risk_pct = (mid - s["stop"]) / mid * 100
+    return (
+        f"📈 YENİ FIRSAT #{s['id']} — {s['sembol']} ({s['zaman_dilimi']}, {s['mod']} vade)\n"
+        f"Alım bölgesi: {fmt(s['giris_alt'])} – {fmt(s['giris_ust'])}  (şu an {fmt(s['olusturma_fiyati'])})\n"
+        f"Stop: {fmt(s['stop'])}  (-%{risk_pct:.1f})\n"
+        f"Hedef 1: {fmt(s['hedef1'])}  (+%{(s['hedef1']/mid-1)*100:.1f})\n"
+        f"Hedef 2: {fmt(s['hedef2'])}  (+%{(s['hedef2']/mid-1)*100:.1f})\n"
+        f"Güven: %{s['guven']*100:.0f} · Geçerlilik: {s['bitis'][:16].replace('T', ' ')} UTC\n"
+        f"Gerekçe: {s['gerekce']}\n\n"
+        "Fiyat alım bölgesine gelince AL, hedef ve stop'ta SAT mesajı göndereceğim."
+    )
+
+
+def _system(kb: KnowledgeBase) -> list[dict]:
+    return [
         {"type": "text", "text": SYSTEM},
         {
             "type": "text",
@@ -119,6 +250,11 @@ def analyze(sembol: str, kb: KnowledgeBase, ek_talimat: str = "") -> str:
             "cache_control": {"type": "ephemeral"},
         },
     ]
+
+
+def analyze(sembol: str, kb: KnowledgeBase, ek_talimat: str = "") -> str:
+    recorded: list[int] = []
+    system = _system(kb)
     stats = kb.stats()
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     user = (

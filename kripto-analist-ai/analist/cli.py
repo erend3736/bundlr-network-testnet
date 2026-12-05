@@ -1,5 +1,8 @@
 """Komut satırı.
 
+    python -m analist.cli firsat [kisa|orta|uzun]          # bütün piyasada al-sat fırsatı
+    python -m analist.cli takip                            # sinyalleri dakikada bir izle
+    python -m analist.cli sinyaller
     python -m analist.cli haber-tara
     python -m analist.cli kitap-oku [--klasor kutuphane]
     python -m analist.cli analiz BTC/USDT [--talimat "..."]
@@ -15,15 +18,14 @@ import json
 import time
 from pathlib import Path
 
-from . import agent, config, learning, library, news
+from . import agent, config, learning, library, news, scanner, tracker
 from .knowledge import KnowledgeBase
 
 
 def cycle(kb: KnowledgeBase, symbols: list[str]) -> None:
     print(f"[döngü] {news.collect(kb)} yeni haber")
     print(f"[döngü] {library.read_library(kb)} yeni kitap dersi")
-    if learning.evaluate_due(kb):
-        learning.update_playbook(kb)
+    learning.learn_all(kb)
     for s in symbols:
         try:
             print(f"[döngü] rapor: {agent.analyze(s, kb)}")
@@ -40,6 +42,10 @@ def main() -> None:
     a = sub.add_parser("analiz")
     a.add_argument("sembol")
     a.add_argument("--talimat", default="")
+    f = sub.add_parser("firsat")
+    f.add_argument("mod", nargs="?", default="orta", choices=list(scanner.MODES))
+    sub.add_parser("takip")
+    sub.add_parser("sinyaller")
     sub.add_parser("ogren")
     sub.add_parser("playbook")
     sub.add_parser("istatistik")
@@ -55,10 +61,23 @@ def main() -> None:
         print(f"{library.read_library(kb, args.klasor)} ders çıkarıldı")
     elif args.cmd == "analiz":
         print(f"Rapor: {agent.analyze(args.sembol, kb, args.talimat)}")
+    elif args.cmd == "firsat":
+        report, sigs = agent.find_opportunities(kb, args.mod)
+        print(report)
+        for sig in sigs:
+            print("\n" + agent.signal_text(sig))
+    elif args.cmd == "takip":
+        while True:
+            for msg in tracker.check(kb):
+                print(msg)
+            time.sleep(60)
+    elif args.cmd == "sinyaller":
+        for sig in kb.open_signals():
+            print(f"#{sig['id']} {sig['sembol']} {sig['durum']} alım {sig['giris_alt']}-{sig['giris_ust']} "
+                  f"stop {sig['stop_guncel']} H1 {sig['hedef1']} H2 {sig['hedef2']}")
+        print(json.dumps(kb.signal_stats(), ensure_ascii=False, indent=2))
     elif args.cmd == "ogren":
-        n = learning.evaluate_due(kb)
-        print(f"{n} tahmin değerlendirildi")
-        learning.update_playbook(kb)
+        print(f"{learning.learn_all(kb)} sonuçtan ders çıkarıldı")
     elif args.cmd == "playbook":
         print(kb.playbook())
     elif args.cmd == "istatistik":

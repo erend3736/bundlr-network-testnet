@@ -14,8 +14,9 @@ Ayrıntılı mimari: [docs/TASARIM.md](docs/TASARIM.md)
 
 1. **Haber tara** — RSS kaynaklarından haberler bilgi tabanına yazılır.
 2. **Kitap oku** — `kutuphane/` klasöründeki kitaplar bölüm bölüm okunur, uygulanabilir dersler çıkarılır.
-3. **Analiz** — Ajan; çoklu zaman dilimi indikatörleri, haberler, web araması, kitap dersleri ve geçmiş hatalarını birleştirip Markdown rapor yazar ve ölçülebilir bir tahmin kaydeder.
-4. **Öğren** — Süresi dolan tahminler gerçek fiyatla puanlanır; Claude her sonuçtan ders çıkarır ve **playbook**'unu (kendi kural kitabı) yeniden yazar. Sonraki analizler yeni playbook ile yapılır.
+3. **Fırsat taraması** — Borsadaki tüm likit coinler 1m'den 1w'ye kadar zaman dilimlerinde taranır; en iyi adayları Claude derinlemesine inceler ve yalnız güçlü olanlar için alım bölgesi + stop + iki hedefli sinyal verir. Sinyaller dakikada bir izlenir; AL / SAT / ZARARI KES bildirimi gelir.
+4. **Tek coin analizi** — Ajan; çoklu zaman dilimi indikatörleri, haberler, web araması, kitap dersleri ve geçmiş hatalarını birleştirip Markdown rapor yazar ve ölçülebilir bir tahmin kaydeder.
+5. **Öğren** — Kapanan sinyaller ve süresi dolan tahminler gerçek fiyatla puanlanır; Claude her sonuçtan ders çıkarır ve **playbook**'unu (kendi kural kitabı) yeniden yazar. Sonraki analizler yeni playbook ile yapılır.
 
 ## Kurulum
 
@@ -28,6 +29,9 @@ ant auth login        # veya: export ANTHROPIC_API_KEY=...
 ## Kullanım
 
 ```bash
+python -m analist.cli firsat orta                     # bütün piyasada al-sat fırsatı (kisa | orta | uzun)
+python -m analist.cli takip                           # sinyalleri izle: AL / HEDEF / SAT / STOP
+python -m analist.cli sinyaller
 python -m analist.cli haber-tara
 python -m analist.cli kitap-oku                       # kutuphane/ içindeki yeni kitaplar
 python -m analist.cli analiz BTC/USDT
@@ -53,6 +57,8 @@ Raporlar `raporlar/`, bilgi tabanı `veri/bilgi.db` altına yazılır.
 
 | Dosya | Görev |
 |---|---|
+| `analist/scanner.py` | Tüm likit USDT paritelerini tarar, kural tabanlı puanla aday seçer |
+| `analist/tracker.py` | Sinyalleri dakikada bir izler: AL, hedef 1, SAT, stop olayları |
 | `analist/technical.py` | EMA, RSI, MACD, Bollinger, ATR, destek/direnç, trend rejimi, sinyaller |
 | `analist/market_data.py` | ccxt ile mum ve fiyat verisi |
 | `analist/news.py` | RSS haber toplayıcı |
