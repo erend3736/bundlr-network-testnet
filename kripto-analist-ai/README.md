@@ -58,7 +58,7 @@ Raporlar `raporlar/`, bilgi tabanı `veri/bilgi.db` altına yazılır.
 | Dosya | Görev |
 |---|---|
 | `analist/scanner.py` | Tüm likit USDT paritelerini tarar, kural tabanlı puanla aday seçer |
-| `analist/tracker.py` | Sinyalleri dakikada bir izler: AL, hedef 1, SAT, stop olayları |
+| `analist/tracker.py` | Sinyalleri Binance fiyatıyla 15 saniyede bir izler: AL, hedef 1, SAT, stop olayları |
 | `analist/technical.py` | EMA, RSI, MACD, Bollinger, ATR, destek/direnç, trend rejimi, sinyaller |
 | `analist/market_data.py` | ccxt ile mum ve fiyat verisi |
 | `analist/news.py` | RSS haber toplayıcı |
