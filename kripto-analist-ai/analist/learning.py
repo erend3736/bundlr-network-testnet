@@ -144,8 +144,13 @@ def update_playbook(kb: KnowledgeBase, from_books: bool = False) -> bool:
     if not errors and not from_books:
         print("[ogren] henüz değerlendirilmiş tahmin yok; playbook değişmedi")
         return False
+    # Her kitaptan eşit pay (yalnız son kitap baskın olmasın); toplam ~120 ders
+    n_books = kb.db.execute("SELECT COUNT(DISTINCT kaynak) FROM notlar WHERE tur='kitap_dersi'").fetchone()[0] or 1
+    per_book = max(10, 120 // n_books)
     books = kb.db.execute(
-        "SELECT kaynak, baslik, icerik FROM notlar WHERE tur='kitap_dersi' ORDER BY id DESC LIMIT 80"
+        "SELECT kaynak, baslik, icerik FROM (SELECT kaynak, baslik, icerik, "
+        "ROW_NUMBER() OVER (PARTITION BY kaynak ORDER BY random()) rn FROM notlar WHERE tur='kitap_dersi') "
+        "WHERE rn <= ?", (per_book,)
     ).fetchall()
     if not errors and not books:
         return False
