@@ -135,21 +135,27 @@ def learn_from_signals(kb: KnowledgeBase) -> int:
     return len(rows)
 
 
-def update_playbook(kb: KnowledgeBase) -> bool:
-    """Hata dersleri + kitap dersleri + istatistiklerle playbook'u yeniden yaz."""
+def update_playbook(kb: KnowledgeBase, from_books: bool = False) -> bool:
+    """Hata dersleri + kitap dersleri + istatistiklerle playbook'u yeniden yaz.
+    from_books=True: henüz kapanan işlem olmasa da yeni okunan kitaplara göre güncelle."""
     errors = kb.db.execute(
         "SELECT kaynak, icerik FROM notlar WHERE tur='hata_dersi' ORDER BY id DESC LIMIT 60"
     ).fetchall()
-    if not errors:
+    if not errors and not from_books:
         print("[ogren] henüz değerlendirilmiş tahmin yok; playbook değişmedi")
         return False
     books = kb.db.execute(
-        "SELECT kaynak, baslik FROM notlar WHERE tur='kitap_dersi' ORDER BY id DESC LIMIT 80"
+        "SELECT kaynak, baslik, icerik FROM notlar WHERE tur='kitap_dersi' ORDER BY id DESC LIMIT 80"
     ).fetchall()
+    if not errors and not books:
+        return False
     prompt = (
         "Sen bir kripto analistisin ve kendi çalışma kitabını (playbook) güncelliyorsun.\n"
         f"Bir kuralı 'kanıtlanmış' saymak için en az {config.MIN_EVIDENCE} tahminle desteklenmesi gerekir; "
         "daha azsa 'deneme' olarak işaretle. Çürütülen kuralları kaldır, çelişen kuralları birleştir. "
+        "Kitaplardan gelen kuralları kendi sonuçlarınla henüz kanıtlanmadıkça '(kitap, deneme)' diye işaretle; "
+        "yalnız kripto ve kısa/orta vadeli LONG/SHORT işlemlere uygulanabilir, ölçülebilir olanları al "
+        "(giriş teyidi, stop yeri, pozisyon büyüklüğü, kaldıraç, psikoloji/disiplin). "
         "En fazla 25 madde, kısa ve uygulanabilir. Yalnızca yeni playbook'u Markdown olarak yaz.\n\n"
         f"## Mevcut playbook\n{kb.playbook()}\n\n"
         f"## Tahmin istatistikleri\n{json.dumps(kb.stats(), ensure_ascii=False)}\n\n"
@@ -160,7 +166,7 @@ def update_playbook(kb: KnowledgeBase) -> bool:
         "## Tahmin ve sinyallerden çıkarılan dersler (yeniden eskiye)\n"
         + "\n---\n".join(f"{r['kaynak']}: {r['icerik']}" for r in errors)
         + "\n\n## Kitaplardan dersler (başlıklar)\n"
-        + "\n".join(f"- ({r['kaynak']}) {r['baslik']}" for r in books)
+        + "\n".join(f"- ({r['kaynak']}) {r['baslik']}: {r['icerik'][:300]}" for r in books)
     )
     resp = llm.client().beta.messages.create(
         max_tokens=8000, messages=[{"role": "user", "content": prompt}], **llm.common(effort="high")

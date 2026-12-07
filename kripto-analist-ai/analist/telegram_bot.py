@@ -41,6 +41,7 @@ AUTO_SCANS = {
     if ":" in m and m.split(":")[0].strip() in scanner.MODES
 }
 _scan_lock = asyncio.Lock()
+_playbook_lock = asyncio.Lock()
 
 INSTANT_MINUTES = float(os.getenv("ANALIST_ANLIK_DAKIKA", "10"))
 INSTANT_MODES = [m.strip() for m in os.getenv("ANALIST_ANLIK_MODLAR", "kisa,orta").split(",") if m.strip() in scanner.MODES]
@@ -207,7 +208,13 @@ async def haberler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def ogren(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🧠 Tahminler puanlanıyor…")
     n = await asyncio.to_thread(lambda: learning.learn_all(_kb()))
-    msg = f"{n} kapanan sinyal/tahminden ders çıkarıldı." + (" Kurallar güncellendi, /kurallar ile bakın." if n else "")
+    if n:
+        msg = f"{n} kapanan sinyal/tahminden ders çıkarıldı. Kurallar güncellendi, /kurallar ile bakın."
+    else:  # kapanan işlem yoksa okunan kitaplara göre güncelle
+        async with _playbook_lock:
+            changed = await asyncio.to_thread(lambda: learning.update_playbook(_kb(), from_books=True))
+        msg = ("Henüz kapanan işlem yok. " + ("📘 Kurallarımı okuduğum kitaplara göre güncelledim: /kurallar"
+                                               if changed else "Okunmuş kitap da yok."))
     await update.message.reply_text(msg)
 
 
@@ -707,6 +714,11 @@ async def kitap(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"📚 {name} okunuyor… Uzun kitaplar 10-30 dakika sürebilir.")
     lessons = await asyncio.to_thread(lambda: library.read_book(dest, _kb()))
     await update.message.reply_text(f"✅ {name} okundu: {lessons} ders bilgi tabanına eklendi.")
+    if lessons:
+        async with _playbook_lock:  # aynı anda birkaç kitap gelirse sırayla güncelle
+            changed = await asyncio.to_thread(lambda: learning.update_playbook(_kb(), from_books=True))
+        if changed:
+            await update.message.reply_text("📘 Kurallarımı bu kitaba göre güncelledim. Görmek için: /kurallar")
 
 
 def main() -> None:
