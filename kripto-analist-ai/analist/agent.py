@@ -130,6 +130,8 @@ def build_tools(kb: KnowledgeBase, recorded: list[int]):
 
 
 MIN_GUVEN = float(os.getenv("ANALIST_MIN_GUVEN", "0.6"))
+# Kısa süreli işlemlerde gürültü çok: yalnız emin olunan kurulumlar
+MIN_GUVEN_MOD = {"kisa": max(MIN_GUVEN, float(os.getenv("ANALIST_MIN_GUVEN_KISA", "0.7")))}
 MAX_UZAKLIK = {"kisa": 0.03, "orta": 0.08, "uzun": 0.20}  # alım bölgesinin güncel fiyata en fazla uzaklığı
 
 
@@ -170,8 +172,9 @@ def build_signal_tool(kb: KnowledgeBase, mode: str, created: list[int]):
         rr1, rr2 = abs(hedef1 - mid) / risk, abs(hedef2 - mid) / risk
         if rr1 < 1.0 or rr2 < 2.0:
             return f"REDDEDİLDİ: ödül/risk yetersiz (hedef1 {rr1:.2f}R, hedef2 {rr2:.2f}R; en az 1R ve 2R gerekli)."
-        if guven < MIN_GUVEN:
-            return f"REDDEDİLDİ: güven {guven} < en az {MIN_GUVEN}. Emin değilsen sinyal verme."
+        need = MIN_GUVEN_MOD.get(mode, MIN_GUVEN)
+        if guven < need:
+            return f"REDDEDİLDİ: güven {guven} < en az {need}. Emin değilsen sinyal verme."
         if not lo_h <= sure_saat <= hi_h:
             return f"HATA: bu modda sure_saat {lo_h}-{hi_h} arasında olmalı."
         if any(s["sembol"] == sembol for s in kb.open_signals()):
@@ -207,10 +210,19 @@ Raporu ÇOK kısa tut (telefonda okunacak, toplam en fazla 10 satır, tablo/link
 tek satır: "SEMBOL yön — karar: kısa neden". Haberleri aktarma, etkisini tek kelimeyle yorumla.
 Sinyal ayrıntılarını tekrar yazma (ayrıca gönderiliyor). Sonuna "Yatırım tavsiyesi değildir." ekle.
 
+{mod_notu}
 Sinyal performansın şimdiye kadar: {istatistik}
 
 Adaylar:
 {adaylar}"""
+
+
+MOD_NOTU = {
+    "kisa": ("KISA SÜRELİ İŞLEM (1-6 saat): hedefler 1-2 saatte ulaşılabilir olmalı (5m/15m ATR'ye göre "
+             "gerçekçi, hedef1 genelde %0,8-2). Yalnız emin olduğun, trendi 1h ile aynı yönde ve hacimle "
+             "desteklenen kurulumlarda sinyal ver; güven en az 0,7. Haber/FOMC saatine 1 saatten az kaldıysa "
+             "sinyal verme. sure_saat 1-6 arası olmalı."),
+}
 
 
 def find_opportunities(kb: KnowledgeBase, mode: str = "orta", candidates: list[dict] | None = None,
@@ -245,7 +257,7 @@ def find_opportunities(kb: KnowledgeBase, mode: str = "orta", candidates: list[d
     tools = [*build_tools(kb, []), build_signal_tool(kb, mode, created), *SERVER_TOOLS]
     tools = [t for t in tools if getattr(t, "name", None) != "tahmin_kaydet"]
     user = FIRSAT_TALIMAT.format(
-        mod_ad=cfg["ad"], kaynak=kaynak, ana=cfg["ana"], ek=", ".join(cfg["ek"]), ust=cfg["ust"],
+        mod_notu=MOD_NOTU.get(mode, ""), mod_ad=cfg["ad"], kaynak=kaynak, ana=cfg["ana"], ek=", ".join(cfg["ek"]), ust=cfg["ust"],
         istatistik=json.dumps(kb.signal_stats(), ensure_ascii=False),
         adaylar=json.dumps(compact, ensure_ascii=False),
     )
@@ -276,12 +288,23 @@ def signal_text(s: dict) -> str:
         f"🛑 Stop: {fmt(s['stop'])}  (-%{pct(s['stop']):.1f})\n"
         f"🎯 Hedef 1: {fmt(s['hedef1'])}  (+%{pct(s['hedef1']):.1f})\n"
         f"🎯 Hedef 2: {fmt(s['hedef2'])}  (+%{pct(s['hedef2']):.1f})\n"
-        f"Güven: %{s['guven']*100:.0f} · Geçerlilik: {s['bitis'][:16].replace('T', ' ')} UTC\n"
+        f"Güven: %{s['guven']*100:.0f} · ⏱ İşlem süresi: ~{_hours(s)} saat (en geç {_tr_time(s['bitis'])})\n"
         f"Neden: {_short(s['gerekce'], 220)}\n\n"
         + ("Short = vadeli (futures) işlem; kaldıraç en fazla 2-3x, stop'u borsaya da gir.\n" if short else "")
         + ("Fiyat şu an bölgede. İşleme girersen aşağıdan bildir, takip edeyim."
            if in_zone else "Fiyat bölgeye gelince GİR mesajı atıp girip girmediğini soracağım.")
     )
+
+
+def _tr_time(iso: str) -> str:
+    """UTC zamanı Türkiye saatine (UTC+3) çevirir."""
+    t = datetime.fromisoformat(iso).astimezone(timezone(timedelta(hours=3)))
+    return t.strftime("%d.%m %H:%M")
+
+
+def _hours(s: dict) -> str:
+    h = (datetime.fromisoformat(s["bitis"]) - datetime.fromisoformat(s["olusturma"])).total_seconds() / 3600
+    return f"{h:.0f}"
 
 
 def _short(text: str, n: int) -> str:

@@ -11,7 +11,7 @@ log = logging.getLogger("analist.scanner")
 
 # mod -> (ana zaman dilimi, üst zaman dilimi, ajanın ayrıca bakacağı dilimler, sinyal süresi aralığı saat)
 MODES = {
-    "kisa": {"ana": "5m", "ust": "1h", "ek": ["1m", "15m"], "sure": (1, 24), "ad": "Kısa vade (1-15 dk)"},
+    "kisa": {"ana": "5m", "ust": "1h", "ek": ["1m", "15m"], "sure": (1, 6), "ad": "Kısa süreli (1-6 saatlik işlem)"},
     "orta": {"ana": "1h", "ust": "4h", "ek": ["15m", "1d"], "sure": (8, 120), "ad": "Orta vade (1 sa - 4 sa)"},
     "uzun": {"ana": "1d", "ust": "1w", "ek": ["4h"], "sure": (72, 720), "ad": "Uzun vade (günlük)"},
 }

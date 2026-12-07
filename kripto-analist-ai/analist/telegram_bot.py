@@ -23,7 +23,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from . import agent, config, learning, library, market_data, market_overview, news, scanner, tracker
@@ -41,8 +41,8 @@ AUTO_SCANS = {
 }
 _scan_lock = asyncio.Lock()
 
-INSTANT_MINUTES = float(os.getenv("ANALIST_ANLIK_DAKIKA", "15"))
-INSTANT_MODES = [m.strip() for m in os.getenv("ANALIST_ANLIK_MODLAR", "orta").split(",") if m.strip() in scanner.MODES]
+INSTANT_MINUTES = float(os.getenv("ANALIST_ANLIK_DAKIKA", "10"))
+INSTANT_MODES = [m.strip() for m in os.getenv("ANALIST_ANLIK_MODLAR", "kisa,orta").split(",") if m.strip() in scanner.MODES]
 INSTANT_THRESHOLD = float(os.getenv("ANALIST_ANLIK_ESIK", "6"))
 MAX_ANALYSES_DAY = int(os.getenv("ANALIST_MAX_ANALIZ_GUN", "12"))
 COOLDOWN_HOURS = 6  # aynı coini en fazla 6 saatte bir Claude'a inceletir
@@ -65,7 +65,7 @@ MAX_MSG = 3800  # Telegram sınırı 4096
 YARDIM = """Kripto Analist AI 🤖
 
 /firsat — bütün piyasayı tara, al-sat fırsatı bul (orta vade: 1 sa-4 sa)
-/firsat kisa — 1-5-15 dakikalık grafiklerde fırsat
+/firsat kisa — 1-6 saatlik kısa işlem fırsatı (5 dk grafik)
 /firsat uzun — günlük grafiklerde fırsat
 /sinyaller — takipteki sinyaller ve durumları
 /giris 12 56.4 — 12 numaralı işleme 56.4'ten girdim (takibe al)
@@ -591,7 +591,32 @@ async def guncelleme_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Henüz güncelleme kaydı yok.")
 
 
+COMMANDS = [
+    ("start", "Botun yaptıkları ve bütün komutlar"),
+    ("firsat", "Bütün piyasada fırsat ara (orta vade)"),
+    ("sinyaller", "Takipteki sinyaller ve pozisyonların"),
+    ("giris", "İşleme girdim: /giris 12 56.4"),
+    ("cikis", "İşlemden çıktım: /cikis 12"),
+    ("iptal", "Sinyali takipten çıkar: /iptal 12"),
+    ("analiz", "Tek coin analizi: /analiz BTC"),
+    ("haberler", "Son haberlerin kısa yorumu"),
+    ("piyasa", "Korku endeksi, BTC hakimiyeti, fonlama"),
+    ("istatistik", "Kazanma oranı ve kâr/zarar"),
+    ("tasarruf", "Kredi koruma: /tasarruf ac veya kapat"),
+    ("kurallar", "Botun öğrendiği kurallar"),
+    ("ogren", "Kapanan işlemlerden ders çıkar"),
+    ("kaynaklar", "Haber kaynaklarının durumu"),
+    ("guncelle", "Yeni sürümü kur"),
+    ("surum", "Çalışan sürüm"),
+    ("kimlik", "Telegram kimliğin"),
+]
+
+
 async def on_startup(app: Application) -> None:
+    try:  # Telegram'daki "/" menüsünde komutlar açıklamalarıyla görünsün
+        await app.bot.set_my_commands([BotCommand(c, d) for c, d in COMMANDS])
+    except Exception:
+        log.exception("komut menüsü ayarlanamadı")
     if UPDATE_MARKER.exists():
         try:
             chat_id = int(UPDATE_MARKER.read_text().strip())
