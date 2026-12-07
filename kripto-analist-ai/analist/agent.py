@@ -6,6 +6,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from anthropic import beta_tool
+from pydantic import BaseModel, Field
 
 from . import config, llm, market_data, market_overview, scanner, technical
 from .tracker import fmt
@@ -30,7 +31,13 @@ okuduğun kitaplardan ve kendi geçmiş hatalarından öğrendiklerini uygulars�
 - Haberleri ve teknik görünümü birleştir: güçlü bir olumsuz haber long kurulumunu bozar, olumlu haber
   short kurulumunu bozar. Haber ile teknik çelişiyorsa sinyal verme.
 - Kısa zaman dilimlerinde (1m, 5m, 15m) gürültü çoktur; her zaman üst zaman dilimiyle teyit et.
-- Raporu Türkçe, Markdown olarak yaz: Özet · Teknik Görünüm · Temel/Haber Görünümü ·
+- Haberleri aktarma, YORUMLA: kullanıcı haber özeti değil senin kararını ister. Her haber için
+  yalnız "fiyata etkisi ne" sorusunu cevapla.
+- Raporun EN BAŞINA "## KISA" başlıklı, telefonda okunacak en fazla 7 satırlık bir bölüm yaz
+  (tablo, link, uzun cümle yok; her satır tek kısa cümle, emoji ile başla):
+  📍 fiyat ve trend · 📰 haberlerin net etkisi (tek cümle) · 🧭 senin kararın (AL / SHORT / BEKLE)
+  · 🎯 giriş-stop-hedef seviyeleri (varsa) · ⚠️ en büyük risk · 🔑 kararı değiştirecek seviye.
+- Ardından ayrıntılı rapor (Türkçe, Markdown): Teknik Görünüm · Temel/Haber Görünümü ·
   Kitaplardan ve Tecrübeden Dersler · Senaryolar · Tahmin · Riskler. Kaynak bağlantılarını ekle.
 - Bu bir yatırım tavsiyesi değildir; raporun sonuna bunu belirten kısa bir not ekle.
 """
@@ -196,9 +203,9 @@ LONG'da stop'u yapının altına, hedefleri dirençlere; SHORT'ta stop'u yapın�
 desteklere koy. Son haberleri (özellikle adayın coini ve makro) mutlaka kontrol et ve kararına kat. Reddedilen sinyali kuralları
 esnetmek için zorlamaya çalışma.
 
-Raporu kısa tut (Telegram'da okunacak): her incelenen aday için 1-2 satır karar
-(neden sinyal verildi / verilmedi), sonra verilen sinyallerin özeti. Yatırım tavsiyesi
-olmadığını belirten tek satırlık notla bitir.
+Raporu ÇOK kısa tut (telefonda okunacak, toplam en fazla 10 satır, tablo/link yok): her aday için
+tek satır: "SEMBOL yön — karar: kısa neden". Haberleri aktarma, etkisini tek kelimeyle yorumla.
+Sinyal ayrıntılarını tekrar yazma (ayrıca gönderiliyor). Sonuna "Yatırım tavsiyesi değildir." ekle.
 
 Sinyal performansın şimdiye kadar: {istatistik}
 
@@ -270,11 +277,55 @@ def signal_text(s: dict) -> str:
         f"🎯 Hedef 1: {fmt(s['hedef1'])}  (+%{pct(s['hedef1']):.1f})\n"
         f"🎯 Hedef 2: {fmt(s['hedef2'])}  (+%{pct(s['hedef2']):.1f})\n"
         f"Güven: %{s['guven']*100:.0f} · Geçerlilik: {s['bitis'][:16].replace('T', ' ')} UTC\n"
-        f"Gerekçe: {s['gerekce']}\n\n"
+        f"Neden: {_short(s['gerekce'], 220)}\n\n"
         + ("Short = vadeli (futures) işlem; kaldıraç en fazla 2-3x, stop'u borsaya da gir.\n" if short else "")
         + ("Fiyat şu an bölgede. İşleme girersen aşağıdan bildir, takip edeyim."
            if in_zone else "Fiyat bölgeye gelince GİR mesajı atıp girip girmediğini soracağım.")
     )
+
+
+def _short(text: str, n: int) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[: n - 1].rsplit(" ", 1)[0] + "…"
+
+
+def short_summary(report: str, n_lines: int = 9) -> str:
+    """Raporun '## KISA' bölümünü (yoksa ilk satırları) döndürür."""
+    import re
+    m = re.search(r"^#+\s*KISA\s*$(.*?)(?=^#+\s|\Z)", report, re.M | re.S | re.I)
+    body = m.group(1) if m else report
+    lines = [ln.strip().lstrip("-* ").strip() for ln in body.splitlines()]
+    lines = [ln.replace("**", "") for ln in lines if ln and not ln.startswith(("#", "|", "---"))]
+    return "\n".join(_short(ln, 160) for ln in lines[:n_lines])
+
+
+class HaberYorumu(BaseModel):
+    coin: str = Field(description="Etkilenen coin sembolü (BTC, ETH, SOL...) ya da genel piyasa için 'PİYASA'")
+    etki: str = Field(description="olumlu, olumsuz veya nötr")
+    yorum: str = Field(description="Türkçe, en fazla 12 kelime: ne oldu ve fiyata etkisi")
+
+
+class HaberOzeti(BaseModel):
+    yorumlar: list[HaberYorumu] = Field(description="Önemli olanlar, her biri tek satır; aynı konudaki haberleri birleştir")
+    genel: str = Field(description="Türkçe tek cümle: kullanıcı ne yapmalı (örn. 'Long açma, FOMC'yi bekle')")
+
+
+def brief_news(items: list[dict], title: str = "🚨 SON DAKİKA") -> str:
+    """Son dakika haberlerini tek, kısa, yorumlu bir mesaja çevirir."""
+    resp = llm.client().beta.messages.parse(
+        max_tokens=1500,
+        messages=[{"role": "user", "content": (
+            "Kripto piyasası için son dakika haberleri aşağıda. Kullanıcı telefonda okuyacak ve haber özeti değil "
+            "senin yorumunu istiyor. Önemsizleri at, aynı konuyu birleştir, en fazla 4 madde yaz.\n\n"
+            + json.dumps([{"kaynak": i["kaynak"], "baslik": i["baslik"]} for i in items], ensure_ascii=False))}],
+        output_format=HaberOzeti,
+        **llm.common(effort="low"),
+    )
+    llm.check(resp)
+    o: HaberOzeti = resp.parsed_output
+    icon = {"olumlu": "🟢", "olumsuz": "🔴"}
+    lines = [title] + [f"{icon.get(y.etki.lower(), '⚪')} {y.coin}: {y.yorum}" for y in o.yorumlar[:4]]
+    return "\n".join(lines + [f"🧭 {o.genel}"])
 
 
 def _system(kb: KnowledgeBase) -> list[dict]:

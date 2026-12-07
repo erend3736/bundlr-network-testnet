@@ -135,3 +135,10 @@ def test_migration_adds_columns(tmp_path):
     kb = KnowledgeBase(db)
     cols = {r[1] for r in kb.db.execute("PRAGMA table_info(sinyaller)")}
     assert {"yon", "kullanici", "kullanici_giris", "kullanici_cikis"} <= cols
+
+
+def test_short_summary_extracts_kisa():
+    from analist.agent import short_summary
+    rep = "## KISA\n- 📍 **BTC** 47.015 $, güçlü düşüş\n- 🧭 Karar: BEKLE\n\n## Teknik Görünüm\n| a | b |\nuzun metin"
+    assert short_summary(rep) == "📍 BTC 47.015 $, güçlü düşüş\n🧭 Karar: BEKLE"
+    assert short_summary("# Başlık\nsatır1\n|tablo|\nsatır2", 2) == "satır1\nsatır2"

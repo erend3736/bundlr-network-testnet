@@ -64,7 +64,7 @@ YARDIM = """Kripto Analist AI 🤖
 /iptal 12 — 12 numaralı sinyalin takibini bırak
 /analiz BTC — tek coin için tam analiz + rapor
 /analiz ETH FOMC'ye odaklan — ek talimatla analiz
-/haberler — son haber başlıkları (global + Türkçe)
+/haberler — son haberlerin kısa yorumu (olumlu/olumsuz, ne yapmalı)
 /haberler ETF — anahtar kelimeyle filtre
 /piyasa — korku/açgözlülük, BTC hakimiyeti, fonlama oranları
 /kaynaklar — haber kaynaklarının çalışma durumu
@@ -142,10 +142,10 @@ def guarded(fn):
 
 async def send_report(bot, chat_id: int, path: str, title: str) -> None:
     text = Path(path).read_text(encoding="utf-8")
-    summary = text if len(text) <= MAX_MSG else text[:MAX_MSG] + "\n\n… (tamamı ekteki dosyada)"
-    await bot.send_message(chat_id=chat_id, text=f"📊 {title}\n\n{summary}")
+    await bot.send_message(chat_id=chat_id, text=f"📊 {title}\n\n{agent.short_summary(text)}")
     with open(path, "rb") as f:
-        await bot.send_document(chat_id=chat_id, document=f, filename=Path(path).name)
+        await bot.send_document(chat_id=chat_id, document=f, filename=Path(path).name,
+                                caption="Ayrıntılı rapor (isterseniz açın)")
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -182,8 +182,12 @@ async def haberler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rows = await asyncio.to_thread(work)
     if not rows:
         return await update.message.reply_text("Haber bulunamadı.")
-    lines = [f"• [{r['kaynak']}] {r['baslik']}\n  {r['url']}" for r in rows]
-    await update.message.reply_text("\n".join(lines)[:MAX_MSG], disable_web_page_preview=True)
+    try:
+        text = await asyncio.to_thread(agent.brief_news, rows, "📰 Son haberler — yorumum")
+    except Exception:
+        log.exception("haber yorumu hatası")
+        text = "📰 Son haberler\n" + "\n".join(f"• {agent._short(r['baslik'], 90)}" for r in rows[:10])
+    await update.message.reply_text(text)
 
 
 @guarded
@@ -230,7 +234,7 @@ async def run_scan(bot, chat_ids, mode: str) -> None:
     async with _scan_lock:
         report, sigs = await asyncio.to_thread(lambda: agent.find_opportunities(_kb(), mode))
     for c in chat_ids:
-        await bot.send_message(chat_id=c, text=f"🔍 {scanner.MODES[mode]['ad']} taraması\n\n{report}"[:MAX_MSG])
+        await bot.send_message(chat_id=c, text=f"🔍 {scanner.MODES[mode]['ad']} taraması\n{agent.short_summary(report, 12)}")
         for sig in sigs:
             await bot.send_message(chat_id=c, text=agent.signal_text(sig), reply_markup=_keyboard(entry_buttons(sig["id"])))
 
@@ -406,8 +410,13 @@ async def news_job(context: ContextTypes.DEFAULT_TYPE):
         _news_initialized = True
         return
     hot = news.breaking(new)
-    for it in hot:
-        await broadcast(context.bot, f"🚨 SON DAKİKA [{it['kaynak']}]\n{it['baslik']}\n{it['url']}")
+    if hot:
+        try:
+            text = await asyncio.to_thread(agent.brief_news, hot)
+        except Exception:  # kredi yoksa / hata olursa kısa başlık listesi
+            log.exception("haber yorumu hatası")
+            text = "🚨 SON DAKİKA\n" + "\n".join(f"• {agent._short(it['baslik'], 90)}" for it in hot[:4])
+        await broadcast(context.bot, text)
     if hot:
         try:
             await news_reaction(context.bot, hot)
@@ -472,9 +481,9 @@ async def analyze_candidates(bot, mode: str, cands: list[dict] | None = None, sy
         report, sigs = await asyncio.to_thread(work)
     if report is None:
         return
-    head = "⚡ ANLIK FIRSAT İNCELEMESİ" if tetik == "anlik" else "📰 HABER + ANALİZ"
+    head = "⚡ ANLIK FIRSAT" if tetik == "anlik" else "📰 HABER + ANALİZ"
     if sigs or tetik == "haber":
-        await broadcast(bot, f"{head}\n\n{report}")
+        await broadcast(bot, f"{head}\n{agent.short_summary(report, 10)}")
     for sig in sigs:
         await broadcast(bot, agent.signal_text(sig), entry_buttons(sig["id"]))
 
