@@ -204,6 +204,10 @@ def check(kb: KnowledgeBase) -> list[dict]:
             kb.update_signal(s["id"], **upd)
             msg = message(kind, s, upd)
             if msg:
-                out.append({"text": msg[0], "buttons": msg[1], "sid": s["id"]})
+                text = msg[0]
+                if s.get("kullanici") == "girdi" and upd.get("durum") == "kapandi":
+                    from .portfolio import virtual_line
+                    text += virtual_line(kb, s["id"])
+                out.append({"text": text, "buttons": msg[1], "sid": s["id"]})
             s = s | upd
     return out

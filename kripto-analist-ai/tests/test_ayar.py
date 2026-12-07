@@ -60,3 +60,23 @@ def test_claude_changes_are_gradual():
     cur, wanted = 2.5, 5.0
     step = (hi - lo) * MAX_STEP
     assert cur + max(-step, min(step, wanted - cur)) == 2.5 + 0.875
+
+
+def test_virtual_portfolio(tmp_path):
+    from analist import portfolio
+    kb = KnowledgeBase(tmp_path / "p.db")
+    rows = []
+    for i, (r, t) in enumerate([(2.0, "2026-12-07T10:00"), (-1.0, "2026-12-07T11:00")], 1):
+        sid = kb.add_signal(sembol="FF/USDT", yon="short", kaldirac=2, mod="kural", zaman_dilimi="5m",
+                            bitis=t, olusturma_fiyati=100, giris_alt=99, giris_ust=101, stop=103, hedef1=96,
+                            hedef2=94, guven=0.5, gerekce="t")
+        kb.update_signal(sid, durum="kapandi", sonuc="x", r_katsayi=r, giris_fiyati=100.0, cikis_zamani=t,
+                         kullanici="girdi", kullanici_giris=100.0)
+    sim = portfolio.simulate(portfolio.closed_rows(kb), 100)
+    # stop %3, 2x -> teminat 100*2/(3*2)=33.3 -> en fazla %30 = 30$, büyüklük 60$
+    # +2R: 60*0.06=+3.6 -0.06 komisyon ; -1R: ~ -1.8*... bileşik
+    assert sim["islem"] == 2 and sim["kazanan"] == 1
+    assert 101 < sim["kasa"] < 102.5 and sim["islemler"][0]["teminat"] == 30.0
+    assert "Sanal kasa" in portfolio.virtual_line(kb, 2)
+    kb.set_setting(portfolio.START_KEY, "500")
+    assert portfolio.start_balance(kb) == 500

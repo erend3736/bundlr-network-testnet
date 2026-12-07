@@ -27,7 +27,8 @@ from pathlib import Path
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import agent, config, learning, library, market_data, market_overview, news, pump, rule_params, scanner, tracker
+from . import (agent, config, learning, library, market_data, market_overview, news, portfolio, pump, rule_params,
+               scanner, tracker)
 from .knowledge import KnowledgeBase
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
@@ -94,6 +95,7 @@ YARDIM = """Kripto Analist AI 🤖
 /firsat kisa — 1-6 saatlik kısa işlem fırsatı (5 dk grafik)
 /firsat uzun — günlük grafiklerde fırsat
 /sinyaller — takipteki sinyaller ve durumları
+/sanal — sanal kasa: "Girdim" dediğin işlemlerle 100$ kaç dolar oldu (gerçek para yok)
 /giris 12 56.4 — 12 numaralı işleme 56.4'ten girdim (takibe al)
 /cikis 12 — 12 numaralı işlemden çıktım
 /iptal 12 — 12 numaralı sinyalin takibini bırak
@@ -377,7 +379,10 @@ def mark_exited(sid: int) -> str:
     if entry:
         pct = (price / entry - 1) * 100 * (-1 if s.get("yon") == "short" else 1)
         pnl = f" · sonuç {pct:+.2f}%"
-    return f"🚪 #{sid} {s['sembol']} kapatıldı ({tracker.fmt(price)}){pnl}. Takipten çıkardım."
+    extra = ""
+    if s.get("kullanici") == "girdi" and upd.get("durum") == "kapandi":
+        extra = portfolio.virtual_line(kb, sid)
+    return f"🚪 #{sid} {s['sembol']} kapatıldı ({tracker.fmt(price)}){pnl}. Takipten çıkardım.{extra}"
 
 
 @guarded
@@ -690,6 +695,42 @@ def _version() -> str:
 
 
 @guarded
+async def sanal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    kb = _kb()
+    if context.args:
+        try:
+            amount = float(context.args[0].replace(",", ".").replace("$", ""))
+            assert 10 <= amount <= 1_000_000
+        except (ValueError, AssertionError):
+            return await update.message.reply_text("Kullanım: /sanal  veya  /sanal 500 (başlangıç kasası, dolar)")
+        kb.set_setting(portfolio.START_KEY, str(amount))
+    start = portfolio.start_balance(kb)
+    mine = portfolio.simulate(portfolio.closed_rows(kb, only_user=True), start)
+    allb = portfolio.simulate(portfolio.closed_rows(kb, only_user=False), start)
+
+    def block(title: str, r: dict) -> list[str]:
+        if not r["islem"]:
+            return [f"{title}: henüz kapanan işlem yok."]
+        icon = "🟢" if r["kar"] >= 0 else "🔴"
+        out = [f"{title}:",
+               f"{icon} {r['baslangic']:.0f}$ → {r['kasa']:.2f}$ ({r['kar']:+.2f}$, {r['kar_%']:+.1f}%)",
+               f"{r['islem']} işlem · {r['kazanan']} kazanç · en büyük düşüş %{r['en_buyuk_dusus_%']}"]
+        if r["en_iyi"]:
+            out.append(f"En iyi: #{r['en_iyi']['id']} {r['en_iyi']['sembol']} {r['en_iyi']['kar']:+.2f}$ · "
+                       f"En kötü: #{r['en_kotu']['id']} {r['en_kotu']['sembol']} {r['en_kotu']['kar']:+.2f}$")
+        return out
+
+    open_mine = [s for s in kb.open_signals() if s.get("kullanici") == "girdi"]
+    lines = [f"💼 SANAL KASA (gerçek para yok · başlangıç {start:.0f}$)", ""]
+    lines += block("👤 'Girdim' dediğin işlemler", mine)
+    lines += [""] + block("🤖 Botun bütün sinyallerine girseydin", allb)
+    if open_mine:
+        lines.append(f"\n⏳ Açık pozisyonun: " + ", ".join(f"#{s['id']} {s['sembol']}" for s in open_mine))
+    lines.append("\nHesap: botun önerdiği teminat ve kaldıraç, %0,1 komisyon dahil. Başlangıcı değiştir: /sanal 500")
+    await update.message.reply_text("\n".join(lines))
+
+
+@guarded
 async def ogrendiklerim(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb = _kb()
     o = kb.learned_summary()
@@ -774,6 +815,7 @@ COMMANDS = [
     ("start", "Botun yaptıkları ve bütün komutlar"),
     ("firsat", "Bütün piyasada fırsat ara (orta vade)"),
     ("sinyaller", "Takipteki sinyaller ve pozisyonların"),
+    ("sanal", "Sanal kasa: girseydin ne kazanırdın"),
     ("giris", "İşleme girdim: /giris 12 56.4"),
     ("cikis", "İşlemden çıktım: /cikis 12"),
     ("iptal", "Sinyali takipten çıkar: /iptal 12"),
@@ -899,6 +941,7 @@ def main() -> None:
     app.add_handler(CommandHandler("surum", surum))
     app.add_handler(CommandHandler("tasarruf", tasarruf))
     app.add_handler(CommandHandler("ogrendiklerim", ogrendiklerim))
+    app.add_handler(CommandHandler("sanal", sanal))
     app.add_handler(CommandHandler("guncelleme_log", guncelleme_log))
     app.add_handler(CommandHandler("analiz", analiz, block=False))
     app.add_handler(CommandHandler("firsat", firsat, block=False))
