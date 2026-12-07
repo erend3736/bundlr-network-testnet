@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import subprocess
+import time
 from pathlib import Path
 
 from telegram import Update
@@ -33,6 +35,11 @@ AUTO_SCANS = {
     if ":" in m and m.split(":")[0].strip() in scanner.MODES
 }
 _scan_lock = asyncio.Lock()
+
+UPDATE_URL = ("https://raw.githubusercontent.com/erend3736/bundlr-network-testnet/"
+              "claude/quirky-planck-4hqcys/kripto-analist-ai/kur.sh")
+UPDATE_LOG = "/var/log/kripto-guncelle.log"
+UPDATE_MARKER = config.ROOT / "veri" / ".guncelleme_bekliyor"
 MAX_MSG = 3800  # Telegram sınırı 4096
 
 YARDIM = """Kripto Analist AI 🤖
@@ -51,6 +58,8 @@ YARDIM = """Kripto Analist AI 🤖
 /ogren — kapanan sinyallerden ders çıkar, kurallarını güncelle
 /kurallar — ajanın güncel çalışma kitabı (playbook)
 /istatistik — sinyal başarı oranı ve kâr/zarar (R)
+/guncelle — yeni sürümü indir ve botu yeniden başlat
+/surum — çalışan sürüm
 /kimlik — Telegram kullanıcı kimliğiniz
 
 📚 Bir PDF/TXT kitap gönderin: okuyup ders çıkarır.
@@ -281,6 +290,57 @@ async def news_job(context: ContextTypes.DEFAULT_TYPE):
                 disable_web_page_preview=True)
 
 
+def _version() -> str:
+    try:
+        return subprocess.run(["git", "-C", str(config.ROOT), "log", "-1", "--format=%h · %cd · %s",
+                               "--date=format:%d.%m.%Y %H:%M"], capture_output=True, text=True,
+                              timeout=10).stdout.strip() or "bilinmiyor"
+    except Exception:
+        return "bilinmiyor"
+
+
+@guarded
+async def surum(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(f"Çalışan sürüm: {_version()}")
+
+
+@guarded
+async def guncelle(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Kurulum betiğini bot servisinin dışında (systemd-run) çalıştırır; betik sonunda botu yeniden başlatır."""
+    UPDATE_MARKER.parent.mkdir(parents=True, exist_ok=True)
+    UPDATE_MARKER.write_text(str(update.effective_chat.id))
+    cmd = f"curl -fsSL {UPDATE_URL} | bash > {UPDATE_LOG} 2>&1"
+    try:
+        subprocess.run(["systemd-run", f"--unit=kripto-guncelle-{int(time.time())}", "--collect",
+                        "/bin/bash", "-c", cmd], check=True, capture_output=True, text=True, timeout=30)
+    except Exception as exc:
+        UPDATE_MARKER.unlink(missing_ok=True)
+        return await update.message.reply_text(f"⚠️ Güncelleme başlatılamadı: {exc}")
+    await update.message.reply_text(
+        f"🔄 Güncelleniyor (şu anki sürüm: {_version()}).\n"
+        "2-6 dakika içinde bot yeniden başlayıp size haber verecek. "
+        "10 dakikada mesaj gelmezse /guncelleme_log yazın.")
+
+
+@guarded
+async def guncelleme_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        lines = open(UPDATE_LOG, encoding="utf-8", errors="ignore").read().splitlines()[-25:]
+        await update.message.reply_text("Son güncelleme kaydı:\n" + "\n".join(lines)[-MAX_MSG:])
+    except FileNotFoundError:
+        await update.message.reply_text("Henüz güncelleme kaydı yok.")
+
+
+async def on_startup(app: Application) -> None:
+    if UPDATE_MARKER.exists():
+        try:
+            chat_id = int(UPDATE_MARKER.read_text().strip())
+            await app.bot.send_message(chat_id=chat_id, text=f"✅ Güncelleme tamam. Yeni sürüm: {_version()}")
+        except Exception:
+            log.exception("güncelleme bildirimi gönderilemedi")
+        UPDATE_MARKER.unlink(missing_ok=True)
+
+
 async def track_job(context: ContextTypes.DEFAULT_TYPE):
     try:
         msgs = await asyncio.to_thread(lambda: tracker.check(_kb()))
@@ -335,9 +395,12 @@ def main() -> None:
         raise SystemExit("TELEGRAM_BOT_TOKEN ayarlı değil.")
     if not ALLOWED:
         log.warning("TELEGRAM_IZINLI_KULLANICI boş: bot yalnızca kimlik bildirecek.")
-    app = Application.builder().token(TOKEN).build()
+    app = Application.builder().token(TOKEN).post_init(on_startup).build()
     app.add_handler(CommandHandler(["start", "yardim", "help"], start))
     app.add_handler(CommandHandler("kimlik", kimlik))
+    app.add_handler(CommandHandler("guncelle", guncelle))
+    app.add_handler(CommandHandler("surum", surum))
+    app.add_handler(CommandHandler("guncelleme_log", guncelleme_log))
     app.add_handler(CommandHandler("analiz", analiz, block=False))
     app.add_handler(CommandHandler("firsat", firsat, block=False))
     app.add_handler(CommandHandler("sinyaller", sinyaller))

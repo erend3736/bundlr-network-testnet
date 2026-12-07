@@ -56,6 +56,7 @@ Artık bot yalnızca size cevap verir (başkaları API kredinizi harcayamaz).
 | `/kaynaklar` | Hangi haber kaynağının çalıştığı |
 | PDF kitap gönderin | Okur, ders çıkarır |
 | `/ogren` | Kapanan sinyallerden ders çıkarır, kurallarını günceller |
+| `/guncelle` | Yeni sürümü indirir, botu yeniden başlatır (Termius gerekmez) |
 | `/kurallar` · `/istatistik` | Öğrendikleri, kazanma oranı ve toplam kâr/zarar |
 
 **Sinyal nasıl işler?** Her fırsatta size alım bölgesi, stop, hedef 1 ve hedef 2 gelir. Bot fiyatı
@@ -74,6 +75,6 @@ bir kontrol edip önemli bir gelişmede (hack, ETF/SEC kararı, yasak, Fed faiz 
   - `ANALIST_TARAMA_ADET=120` → hacme göre ilk kaç coin taransın.
   - `ANALIST_SON_DAKIKA_ESIK=4` → daha az son dakika bildirimi (varsayılan 3).
   - `ANALIST_EK_KAYNAK=Site Adı|https://site.com/feed` → kendi haber kaynağınızı ekleyin.
-- **Güncellemek:** 5. adımdaki komutu tekrar çalıştırın.
+- **Güncellemek:** Telegram'da `/guncelle` yazın (veya 5. adımdaki komutu tekrar çalıştırın).
 - **Hata görmek:** `journalctl -u kripto-analist -n 50`
 - **Yatırım tavsiyesi değildir.** Bot emir göndermez.

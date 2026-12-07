@@ -12,7 +12,9 @@ from datetime import datetime, timezone
 from . import config
 from .knowledge import KnowledgeBase
 
-UA = "Mozilla/5.0 (compatible; KriptoAnalistAI/1.0; +rss reader)"
+# Bazı siteler bot görünümlü istekleri engelliyor; standart tarayıcı kimliği kullan.
+UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 "
+      "(KHTML, like Gecko) Version/17.5 Safari/605.1.15")
 
 # (desen, puan) — İngilizce ve Türkçe
 KEYWORDS = [
@@ -50,14 +52,20 @@ def importance(title: str, summary: str = "") -> float:
 def _fetch(item):
     import feedparser
 
-    name, url = item
-    try:
-        parsed = feedparser.parse(url, agent=UA, request_headers={"Accept-Language": "en,tr"})
-        if parsed.get("bozo") and not parsed.entries:
-            raise RuntimeError(str(parsed.get("bozo_exception", "okunamadı"))[:120])
-        return name, parsed.entries[:25], None
-    except Exception as exc:
-        return name, [], str(exc)[:120]
+    name, urls = item
+    urls = [urls] if isinstance(urls, str) else list(urls)
+    err = "okunamadı"
+    for url in urls:  # sırayla dene, ilk çalışanı kullan
+        try:
+            parsed = feedparser.parse(url, agent=UA, request_headers={
+                "Accept": "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+                "Accept-Language": "en,tr;q=0.9"})
+            if parsed.entries:
+                return name, parsed.entries[:25], None
+            err = str(parsed.get("bozo_exception", "boş yanıt"))[:120]
+        except Exception as exc:
+            err = str(exc)[:120]
+    return name, [], err
 
 
 def collect(kb: KnowledgeBase, feeds: dict[str, str] | None = None) -> list[dict]:
