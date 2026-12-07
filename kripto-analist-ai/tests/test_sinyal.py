@@ -170,3 +170,10 @@ def test_signal_text_leverage():
              olusturma="2026-12-07T00:00:00+00:00", bitis="2026-12-07T02:00:00+00:00")
     t = agent.signal_text(s)
     assert t.startswith("📉 3x SHORT AÇ #7") and "teminat × 3x" in t and "likidasyon" in t
+
+
+def test_short_summary_keeps_verdict():
+    from analist.agent import short_summary
+    rep = "\n".join([f"❌ C{i} short — neden" for i in range(12)] + ["🧭 KARAR: " + "Fed'i bekle " * 20])
+    out = short_summary(rep, 5).splitlines()
+    assert len(out) == 5 and out[-1].startswith("🧭 KARAR") and not out[-1].endswith("…")

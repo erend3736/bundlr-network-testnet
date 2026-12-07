@@ -239,14 +239,21 @@ Her adayı ana zaman dilimi ({ana}) dışında {ek} ve üst zaman dilimi ({ust})
 önemli adaylarda haberlere ve web aramasına bak, bilgi tabanındaki dersleri kontrol et.
 
 Sonra yalnızca gerçekten güçlü olan en fazla 3 fırsat için `sinyal_ver` aracını çağır.
-Hiçbiri yeterince iyi değilse sinyal verme — bu da doğru bir karardır.
+ÖNEMLİ: Kurulum iyi ama şu anki fiyattan giriş kötüyse (aşırı alım/satım, destek-dirence yapışık,
+stop çok geniş) adayı reddetme; daha iyi bir fiyattan PLAN yap: giriş bölgesini geri çekilme/tepki
+seviyesine koyup `sinyal_ver` çağır (bölge güncel fiyata yakın sınır içinde olmalı). Sistem fiyat o
+bölgeye gelince kullanıcıya haber verir; gelmezse sinyal kendiliğinden iptal olur. Böylece "bekle"
+yerine "şu fiyata gelirse gir" diyebilirsin. Yine de yön belirsizse sinyal verme.
 LONG'da stop'u yapının altına, hedefleri dirençlere; SHORT'ta stop'u yapının üstüne, hedefleri
 desteklere koy. Son haberleri (özellikle adayın coini ve makro) mutlaka kontrol et ve kararına kat. Reddedilen sinyali kuralları
 esnetmek için zorlamaya çalışma.
 
-Raporu ÇOK kısa tut (telefonda okunacak, toplam en fazla 10 satır, tablo/link yok): her aday için
-tek satır: "SEMBOL yön — karar: kısa neden". Haberleri aktarma, etkisini tek kelimeyle yorumla.
-Sinyal ayrıntılarını tekrar yazma (ayrıca gönderiliyor). Sonuna "Yatırım tavsiyesi değildir." ekle.
+Raporu ÇOK kısa tut (telefonda okunacak, tablo/link yok). Biçim:
+- Her aday için tek satır, en fazla 70 karakter: "✅/❌ SEMBOL yön — kısa neden".
+- Sinyal verilmediyse en umut verici 1-2 aday için tek satırlık koşul: "👀 LTC: 98 altına inerse short".
+- Son satır, en fazla 90 karakter, MUTLAKA şöyle başlasın: "🧭 KARAR: " + net hüküm
+  (örn. "🧭 KARAR: 2 sinyal verdim, ETH short en güçlüsü" ya da "🧭 KARAR: Bugün işlem yok, Fed'i bekle").
+Sinyal ayrıntılarını tekrar yazma (ayrıca gönderiliyor).
 
 {mod_notu}
 Sinyal performansın şimdiye kadar: {istatistik}
@@ -372,7 +379,10 @@ def short_summary(report: str, n_lines: int = 9) -> str:
     body = m.group(1) if m else report
     lines = [ln.strip().lstrip("-* ").strip() for ln in body.splitlines()]
     lines = [ln.replace("**", "") for ln in lines if ln and not ln.startswith(("#", "|", "---"))]
-    return "\n".join(_short(ln, 160) for ln in lines[:n_lines])
+    lines = [ln for ln in lines if "tavsiyesi değildir" not in ln.lower()]
+    verdict = [ln for ln in lines if "KARAR" in ln.upper()[:14]]
+    keep = [ln for ln in lines if ln not in verdict][: n_lines - len(verdict[-1:])]
+    return "\n".join([_short(ln, 160) for ln in keep] + verdict[-1:])  # karar satırı asla kesilmez
 
 
 class HaberYorumu(BaseModel):
