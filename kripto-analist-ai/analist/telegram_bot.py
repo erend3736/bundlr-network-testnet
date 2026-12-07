@@ -27,7 +27,7 @@ from pathlib import Path
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import agent, config, learning, library, market_data, market_overview, news, pump, scanner, tracker
+from . import agent, config, learning, library, market_data, market_overview, news, pump, rule_params, scanner, tracker
 from .knowledge import KnowledgeBase
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
@@ -246,6 +246,16 @@ async def ogren(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg = ("Henüz kapanan işlem yok. " + ("📘 Kurallarımı okuduğum kitaplara göre güncelledim: /kurallar"
                                                if changed else "Okunmuş kitap da yok."))
     await update.message.reply_text(msg)
+    await update.message.reply_text("🎯 Ücretsiz planların stop/hedef ayarlarını düşünüyorum…")
+    def tune():
+        kb = _kb()
+        rule_params.review_stops(kb)
+        free = rule_params.self_tune(kb)
+        return free, learning.tune_rule_params(kb, force=True)
+    free, note = await asyncio.to_thread(tune)
+    if free:
+        await update.message.reply_text(f"🧠 Tecrübeden öğrendim: {free}")
+    await update.message.reply_text(f"🧠 {note}\nGüncel ayarlar: /ogrendiklerim")
 
 
 @guarded
@@ -590,10 +600,10 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
             ok, _, lesson = pump.judge(stats)
             if not ok:
                 return lesson  # geçmişte zarar ettiren kurulum: öğrendi, plan vermiyor
-            plan = pump.plan_from(h, c, bool(market_data.futures_symbol(h["sembol"])), stats)
+            plan = pump.plan_from(h, c, bool(market_data.futures_symbol(h["sembol"])), stats, rule_params.load(k))
             if not plan:
                 return None
-            plan["bitis"] = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat(timespec="seconds")
+            plan["bitis"] = (datetime.now(timezone.utc) + timedelta(hours=plan.pop("_sure_saat"))).isoformat(timespec="seconds")
             return k.signal(k.add_signal(**plan))
         try:
             sig = await asyncio.to_thread(rule)
@@ -625,10 +635,10 @@ async def rule_plans(bot, cands: list[dict]) -> None:
                 break
             hit = {"sembol": c["sembol"], "tur": "anlik", "fiyat": c["ana"]["fiyat"]}
             stats = kb.setup_stats(pump.setup_key(hit, c))
-            plan = pump.plan_from(hit, c, bool(market_data.futures_symbol(c["sembol"])), stats)
+            plan = pump.plan_from(hit, c, bool(market_data.futures_symbol(c["sembol"])), stats, rule_params.load(kb))
             if not plan:
                 continue
-            plan["bitis"] = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat(timespec="seconds")
+            plan["bitis"] = (datetime.now(timezone.utc) + timedelta(hours=plan.pop("_sure_saat"))).isoformat(timespec="seconds")
             out.append(kb.signal(kb.add_signal(**plan)))
             made += 1
         return out
@@ -688,6 +698,11 @@ async def ogrendiklerim(update: Update, context: ContextTypes.DEFAULT_TYPE):
              f"🔁 {o['kapanan_sinyal']} kapanan deneme → {o['hata_dersi']} tecrübe dersi",
              f"📊 {o['rapor']} analiz raporu · 📰 {o['haber']} haber",
              f"⏳ Şu an takipte: {o['acik_sinyal']} sinyal"]
+    lines.append(f"🎯 {o['stop_incelemesi']} stop incelemesi → {o['ayar_degisikligi']} ayar değişikliği")
+    lines.append("\nÜcretsiz planlarda şu an kullandığım ayarlar (kendim öğreniyorum):\n" + rule_params.describe(rule_params.load(kb)))
+    last = kb.db.execute("SELECT icerik, olusturma FROM notlar WHERE tur='ayar_degisikligi' ORDER BY id DESC LIMIT 1").fetchone()
+    if last:
+        lines.append(f"Son değişiklik ({agent._tr_time(last[1])}): {agent._short(last[0], 300)}")
     setups = [x for x in kb.setup_stats() if x["n"]][:6]
     if setups:
         lines.append("\nKurulum türlerine göre sonuçlar (ücretsiz kural planları):")
@@ -802,8 +817,29 @@ async def track_job(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def learn_job(context: ContextTypes.DEFAULT_TYPE):
+    # 1) Ücretsiz: stop olan işlemlerden sonra fiyat ne yaptı? Gerekirse stop ayarını kendisi değiştirir.
+    def free():
+        kb = _kb()
+        rule_params.review_stops(kb)
+        return rule_params.self_tune(kb)
+    try:
+        note = await asyncio.to_thread(free)
+        if note:
+            await broadcast(context.bot, f"🧠 Tecrübeden öğrendim: {note}")
+    except Exception:
+        log.exception("ücretsiz öğrenme hatası")
     if not claude_ok():
         return
+    # 2) Claude (günde bir): kitaplar + tecrübe ile ücretsiz planların ayarlarına karar ver
+    try:
+        note = await asyncio.to_thread(lambda: learning.tune_rule_params(_kb()))
+        if note:
+            await broadcast(context.bot, f"🧠 Kural ayarlarımı düşündüm (kitaplar + denemeler):\n{note}")
+    except Exception as exc:
+        if is_credit_error(exc):
+            await mark_credit_out(context.bot)
+            return
+        log.exception("ayar öğrenme hatası")
     def work():
         kb = _kb()
         library.read_library(kb)

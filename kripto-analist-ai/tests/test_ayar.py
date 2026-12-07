@@ -1,0 +1,62 @@
+"""Ücretsiz kural planlarının öğrenilen ayarları (ağ/API gerektirmez)."""
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+
+from analist import pump, rule_params as rp
+from analist.knowledge import KnowledgeBase
+
+CAND = {"yon": "long", "puan": 6, "nedenler": ["x"],
+        "ana": {"fiyat": 100.0, "atr14": 0.5, "rsi14": 60,
+                "seviyeler": {"destekler": [97.0, 95.0], "direncler": [103.0]}}}
+HIT = {"sembol": "Z/USDT", "tur": "anlik", "fiyat": 100.0}
+
+
+def test_clamp_enforces_safety_bounds():
+    p = rp.clamp({"stop_atr": 50, "max_kaldirac": 10, "min_stop_pct": 0.1, "stop_yontemi": "uydurma",
+                  "hedef1_r": 2.0, "hedef2_r": 1.0})
+    assert p["stop_atr"] == 5.0 and p["max_kaldirac"] == 3.0 and p["min_stop_pct"] == 0.8
+    assert p["stop_yontemi"] == "atr" and p["hedef2_r"] > p["hedef1_r"]
+
+
+def test_structure_stop_goes_beyond_support():
+    p = rp.clamp({"stop_yontemi": "yapi"})
+    plan = pump.plan_from(HIT, CAND, True, params=p)
+    # giriş bölgesi 98.75-99.75; altındaki en yakın destek 97 -> stop 97 - 0.25 = 96.75
+    assert abs(plan["stop"] - 96.75) < 1e-9 and "yapı" in plan["gerekce"]
+    assert plan["_sure_saat"] == p["sure_saat"]
+
+
+def test_learned_filters_block_plans():
+    hot = CAND | {"ana": CAND["ana"] | {"rsi14": 70}}
+    assert pump.plan_from(HIT, hot, True, params=rp.clamp({"long_max_rsi": 65})) is None
+    assert pump.plan_from(HIT, CAND, True, params=rp.clamp({"min_puan": 7})) is None
+    wild = CAND | {"ana": CAND["ana"] | {"atr14": 1.5}}      # 5 ATR = %7,5 stop gerekir
+    assert pump.plan_from(HIT, wild, True, params=rp.clamp({"stop_atr": 5.0, "max_stop_pct": 5.0})) is None
+
+
+def test_review_stops_and_self_tune(tmp_path, monkeypatch):
+    kb = KnowledgeBase(tmp_path / "a.db")
+    past = (datetime.now(timezone.utc) - timedelta(hours=8)).isoformat(timespec="seconds")
+    for _ in range(6):
+        sid = kb.add_signal(sembol="Z/USDT", yon="long", mod="kural", zaman_dilimi="5m", bitis=past,
+                            olusturma_fiyati=100, giris_alt=99, giris_ust=100, stop=98, hedef1=101,
+                            hedef2=102, guven=0.5, gerekce="t")
+        kb.update_signal(sid, durum="kapandi", sonuc="stop", r_katsayi=-1.0, cikis_zamani=past)
+    # stop'tan sonra fiyat hedef 1'e (101) çıkmış: stop dar
+    monkeypatch.setattr(rp.market_data, "ohlcv",
+                        lambda *a, **k: pd.DataFrame({"high": [100.5, 101.2], "low": [97.5, 99.0]}))
+    assert rp.review_stops(kb) == 6
+    before = rp.load(kb)["stop_atr"]
+    note = rp.self_tune(kb)
+    assert note and "genişletiyorum" in note and rp.load(kb)["stop_atr"] == before + 0.25
+    assert rp.self_tune(kb) is None                      # aynı incelemelerle ikinci kez ayar yapmaz
+    assert kb.learned_summary()["ayar_degisikligi"] == 1
+
+
+def test_claude_changes_are_gradual():
+    from analist.learning import MAX_STEP
+    lo, hi = rp.BOUNDS["stop_atr"]
+    cur, wanted = 2.5, 5.0
+    step = (hi - lo) * MAX_STEP
+    assert cur + max(-step, min(step, wanted - cur)) == 2.5 + 0.875

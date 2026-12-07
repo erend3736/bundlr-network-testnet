@@ -4,13 +4,13 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 from pydantic import BaseModel, Field
 
 from . import config, llm, market_data
-from .knowledge import KnowledgeBase
+from .knowledge import KnowledgeBase, now_iso
 
 
 def score(pred: dict, path: pd.DataFrame) -> dict:
@@ -236,3 +236,90 @@ def update_playbook(kb: KnowledgeBase, from_books: bool = False) -> bool:
     surum = kb.save_playbook(llm.text_of(resp))
     print(f"[ogren] playbook sürüm {surum} kaydedildi")
     return True
+
+
+# ---------------- Ücretsiz kural planlarının ayarlarını Claude'a düşündür ----------------
+
+class KuralAyarlari(BaseModel):
+    stop_yontemi: str = Field(description="atr (dalgalanmaya göre) veya yapi (en yakın destek/direncin ötesi)")
+    stop_atr: float = Field(description="atr yönteminde stop mesafesi, 5 dk ATR katı")
+    min_stop_pct: float
+    max_stop_pct: float
+    giris_yakin_atr: float
+    giris_uzak_atr: float
+    hedef1_r: float
+    hedef2_r: float
+    min_puan: float
+    long_max_rsi: float
+    short_min_rsi: float
+    sure_saat: float
+    max_kaldirac: float
+    gerekce: str = Field(description="Türkçe, en fazla 3 kısa cümle: neyi neden değiştirdin; dayandığın kitap/tecrübe")
+
+
+TUNE_KEY = "kural_ayar_claude"
+MAX_STEP = 0.25  # bir seferde bir ayar, izin verilen aralığın en fazla %25'i kadar değişebilir
+
+
+def tune_rule_params(kb: KnowledgeBase, force: bool = False) -> str | None:
+    """Kitaplar + kural defteri + deneme sonuçlarıyla ücretsiz planların ayarlarına Claude karar verir.
+    Günde bir kez (force ile hemen). Değişiklik açıklaması döner."""
+    from . import rule_params as rp
+
+    last = kb.setting_time(TUNE_KEY)
+    if not force and last and datetime.fromisoformat(last) > datetime.now(timezone.utc) - timedelta(hours=24):
+        return None
+    cur = rp.load(kb)
+    trials = [dict(r) for r in kb.db.execute(
+        "SELECT yon, kurulum, sonuc, r_katsayi, stop_sonrasi, giris_alt, giris_ust, stop, hedef1 FROM sinyaller "
+        "WHERE mod='kural' AND durum='kapandi' ORDER BY id DESC LIMIT 40")]
+    for t in trials:
+        mid = (t.pop("giris_alt") + t.pop("giris_ust")) / 2
+        t["stop_%"] = round(abs(t.pop("stop") / mid - 1) * 100, 2)
+        t.pop("hedef1")
+    reviews = kb.db.execute(
+        "SELECT REPLACE(stop_sonrasi,'_k','') s, COUNT(*) n FROM sinyaller WHERE stop_sonrasi IS NOT NULL GROUP BY s").fetchall()
+    lessons = [r for r in select_book_lessons([dict(r) for r in kb.db.execute(
+        "SELECT kaynak, baslik, icerik FROM notlar WHERE tur='kitap_dersi'")], limit=150)
+        if r["kategori"] in ("risk_yonetimi", "teknik", "psikoloji")][:70]
+    changes = [r[0] for r in kb.db.execute(
+        "SELECT icerik FROM notlar WHERE tur='ayar_degisikligi' ORDER BY id DESC LIMIT 5")]
+    prompt = (
+        "Kripto için ücretsiz, kural tabanlı kısa süreli (1-6 saat, 5 dakikalık grafik) LONG/SHORT planlarının "
+        "ayarlarına sen karar veriyorsun. Plan şöyle kurulur: giriş bölgesi fiyatın giris_yakin_atr–giris_uzak_atr "
+        "ATR gerisinde (geri çekilme/tepki); stop ya stop_atr×ATR uzakta (atr) ya da en yakın destek/direncin "
+        "0,5 ATR ötesinde (yapi), ama en az min_stop_pct %; stop max_stop_pct'ten uzaksa plan verilmez; hedefler "
+        "hedef1_r ve hedef2_r × risk; kural puanı min_puan altındaysa, long'da RSI long_max_rsi üstündeyse, "
+        "short'ta RSI short_min_rsi altındaysa plan verilmez.\n\n"
+        "Nasıl karar vereceksin:\n"
+        "- Deneme azsa (10'dan az) ağırlıkla kitaplardaki risk yönetimi ve teknik derslere dayan.\n"
+        "- Deneme çoğaldıkça kendi sonuçlarına daha çok güven: 'hedefe_gitti' = stop olduktan sonra fiyat hedefe "
+        "gitti (stop dar ya da yanlış yerde), 'dogru_stop' = stop doğru korudu.\n"
+        "- Yavaş değiş: kanıt güçlü değilse ayarı koru. Her değişikliği gerekçelendir, kitap adını yaz.\n\n"
+        f"## Güvenlik sınırları (dışına çıkılamaz)\n{json.dumps(rp.BOUNDS, ensure_ascii=False)}\n\n"
+        f"## Şu anki ayarlar\n{json.dumps(cur, ensure_ascii=False)}\n\n"
+        f"## Son ayar değişiklikleri\n" + ("\n".join(changes) or "yok") + "\n\n"
+        f"## Deneme sonuçları (son 40 kural işlemi)\n{json.dumps(trials, ensure_ascii=False)}\n"
+        f"Stop sonrası incelemeler: {json.dumps({r[0]: r[1] for r in reviews}, ensure_ascii=False)}\n"
+        f"Kurulum türü istatistikleri: {json.dumps(kb.setup_stats(), ensure_ascii=False)}\n\n"
+        f"## Kural defterin\n{kb.playbook()}\n\n"
+        "## Kitaplardan risk yönetimi / teknik / psikoloji dersleri\n"
+        + "\n".join(_lesson_line(r) for r in lessons)
+    )
+    resp = llm.client().beta.messages.parse(
+        max_tokens=6000, messages=[{"role": "user", "content": prompt}],
+        output_format=KuralAyarlari, **llm.common(effort="medium"),
+    )
+    llm.check(resp)
+    proposal = resp.parsed_output.model_dump()
+    why = proposal.pop("gerekce")
+    # Yavaş yavaş: her ayar bir seferde aralığının en fazla %25'i kadar oynayabilir
+    for k, (lo, hi) in rp.BOUNDS.items():
+        step = (hi - lo) * MAX_STEP
+        proposal[k] = cur[k] + max(-step, min(step, float(proposal[k]) - cur[k]))
+    before = cur
+    new = rp.save(kb, proposal, why, "Claude (kitap + tecrübe)")
+    kb.set_setting(TUNE_KEY, now_iso())
+    diff = rp.describe_changes(before, new)
+    return f"{diff}\nNeden: {why}" if diff else f"Ayarları değiştirmedim. {why}"
+

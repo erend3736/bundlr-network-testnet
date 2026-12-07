@@ -69,11 +69,6 @@ def poll() -> list[dict]:
     return detect(prices)
 
 
-RULE_MIN_SCORE = float(os.getenv("ANALIST_KURAL_ESIK", "4"))
-RULE_MAX_LEV = 2.0
-MIN_STOP_PCT = float(os.getenv("ANALIST_KURAL_MIN_STOP", "1.2"))  # Claude'un incelemediği kural tabanlı planlarda kaldıraç en fazla 2x
-
-
 MIN_SAMPLES = 5  # bir kurulum türü hakkında karar vermek için gereken kapanmış işlem sayısı
 
 
@@ -97,45 +92,65 @@ def judge(stats: dict | None) -> tuple[bool, float, str]:
     return True, conf, f"bu kurulum {stats['n']} denemede %{win*100:.0f} kazandı, ortalama {stats['ort_r']:+}R"
 
 
-def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = None) -> dict | None:
-    """Claude'suz, kural tabanlı pump/dump planı: zirveyi kovalamak yerine geri çekilmede giriş.
+def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = None,
+              params: dict | None = None) -> dict | None:
+    """Claude'suz, kural tabanlı plan: zirveyi kovalamak yerine geri çekilmede/tepkide giriş.
 
-    hit: detect() çıktısı; cand: scanner.scan('kisa') adayı (yon, puan, ana=5m snapshot).
+    params: botun öğrendiği ayarlar (rule_params); stop yöntemi, mesafeler, hedefler, filtreler.
+    hit: detect() çıktısı ya da {"tur": "anlik"}; cand: scanner.scan('kisa') adayı.
     Dönen sözlük doğrudan KnowledgeBase.add_signal'e verilebilir (bitis hariç).
     """
     from .agent import safe_leverage  # döngüsel içe aktarmayı önlemek için burada
+    from .rule_params import DEFAULTS, describe
 
+    p = params or DEFAULTS
     yon = {"pump": "long", "dump": "short"}.get(hit["tur"], cand["yon"])
-    if cand["yon"] != yon or cand["puan"] < RULE_MIN_SCORE:
+    if cand["yon"] != yon or cand["puan"] < p["min_puan"]:
         return None  # hareket var ama trend/momentum teyidi yok: plan verme
     if yon == "short" and not has_futures:
         return None
+    a = cand["ana"]
+    rsi = a.get("rsi14")
+    if rsi is not None and ((yon == "long" and rsi > p["long_max_rsi"]) or (yon == "short" and rsi < p["short_min_rsi"])):
+        return None  # öğrenilmiş filtre: aşırı ısınmış/soğumuşta işlem yok
     ok, conf, lesson = judge(stats)
     if not ok:
         return None
-    a = cand["ana"]
     price, atr = float(a["fiyat"]), float(a["atr14"])
     if atr <= 0:
         return None
     sign = 1 if yon == "long" else -1
-    # Giriş: fiyatın 0,5-1,5 ATR gerisinde (geri çekilme / tepki), stop: bölgenin 1,5 ATR ötesi
-    z1, z2 = price - sign * 0.5 * atr, price - sign * 1.5 * atr
+    z1, z2 = price - sign * p["giris_yakin_atr"] * atr, price - sign * p["giris_uzak_atr"] * atr
     lo, hi = min(z1, z2), max(z1, z2)
     mid = (lo + hi) / 2
-    # Stop: 5 dk gürültüsüne takılmasın diye en az 2,5 ATR ve en az %MIN_STOP_PCT uzakta
-    risk = max(2.5 * atr, mid * MIN_STOP_PCT / 100)
+    stop, how = None, "ATR"
+    if p["stop_yontemi"] == "yapi":  # en yakın destek (long) / direnç (short) seviyesinin ötesi
+        lv = a.get("seviyeler") or {}
+        if yon == "long":
+            below = [x for x in lv.get("destekler", []) if x < lo]
+            stop = (max(below) - 0.5 * atr) if below else None
+        else:
+            above = [x for x in lv.get("direncler", []) if x > hi]
+            stop = (min(above) + 0.5 * atr) if above else None
+        how = "yapı" if stop else "ATR (yakın seviye yok)"
+    if stop is None:
+        stop = mid - sign * p["stop_atr"] * atr
+    risk = max(abs(mid - stop), mid * p["min_stop_pct"] / 100)  # gürültüye takılmasın
+    if risk / mid * 100 > p["max_stop_pct"]:
+        return None  # gereken stop çok geniş: ödül/risk kötü, plan yok
     stop = mid - sign * risk
-    h1, h2 = mid + sign * 1.2 * risk, mid + sign * 2.2 * risk
+    h1, h2 = mid + sign * p["hedef1_r"] * risk, mid + sign * p["hedef2_r"] * risk
     if min(lo, stop, h1, h2) <= 0:
         return None
     stop_pct = risk / mid * 100
-    lev = min(RULE_MAX_LEV, safe_leverage(stop_pct)) if has_futures else 1.0
+    lev = min(p["max_kaldirac"], safe_leverage(stop_pct)) if has_futures else 1.0
     move = hit.get("degisim_5dk") if hit.get("degisim_5dk") is not None else hit.get("degisim_15dk")
     what = f"{hit['tur']} %{move:+.1f}" if move is not None else f"{hit['tur']} {yon}"
     return {
         "sembol": hit["sembol"], "yon": yon, "kaldirac": lev, "mod": "kural", "zaman_dilimi": "5m",
         "olusturma_fiyati": price, "giris_alt": lo, "giris_ust": hi, "stop": stop, "hedef1": h1, "hedef2": h2,
-        "guven": conf, "kurulum": setup_key(hit, cand),
+        "guven": conf, "kurulum": setup_key(hit, cand), "_sure_saat": p["sure_saat"],
         "gerekce": (f"KURAL TABANLI (Claude incelemedi): {what}, kural puanı {cand['puan']} "
-                    f"({', '.join(cand['nedenler'][:3])}). Zirve kovalanmaz; {'geri çekilmede' if yon == 'long' else 'tepkide'} giriş. Tecrübe: {lesson}."),
+                    f"({', '.join(cand['nedenler'][:3])}). Zirve kovalanmaz; "
+                    f"{'geri çekilmede' if yon == 'long' else 'tepkide'} giriş, stop {how} ile. Tecrübe: {lesson}."),
     }

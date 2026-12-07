@@ -90,6 +90,11 @@ CREATE TABLE IF NOT EXISTS analizler (
     zaman TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS ayarlar (
+    anahtar TEXT PRIMARY KEY,
+    deger TEXT NOT NULL,
+    zaman TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS playbook (
     surum INTEGER PRIMARY KEY,
     icerik TEXT NOT NULL,
@@ -129,7 +134,8 @@ class KnowledgeBase:
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(sinyaller)")}
         for name, ddl in (("yon", "TEXT NOT NULL DEFAULT 'long'"), ("kullanici", "TEXT"),
                           ("kullanici_giris", "REAL"), ("kullanici_cikis", "REAL"),
-                          ("kaldirac", "REAL NOT NULL DEFAULT 1"), ("kurulum", "TEXT")):
+                          ("kaldirac", "REAL NOT NULL DEFAULT 1"), ("kurulum", "TEXT"),
+                          ("stop_sonrasi", "TEXT")):
             if name not in cols:
                 self.db.execute(f"ALTER TABLE sinyaller ADD COLUMN {name} {ddl}")
         self.db.commit()
@@ -253,6 +259,8 @@ class KnowledgeBase:
             "kitap": c("SELECT COUNT(*) FROM okunan_kitaplar"),
             "kitap_dersi": c("SELECT COUNT(*) FROM notlar WHERE tur='kitap_dersi'"),
             "hata_dersi": c("SELECT COUNT(*) FROM notlar WHERE tur='hata_dersi'"),
+            "ayar_degisikligi": c("SELECT COUNT(*) FROM notlar WHERE tur='ayar_degisikligi'"),
+            "stop_incelemesi": c("SELECT COUNT(*) FROM sinyaller WHERE stop_sonrasi IS NOT NULL"),
             "rapor": c("SELECT COUNT(*) FROM notlar WHERE tur='rapor'"),
             "haber": c("SELECT COUNT(*) FROM haberler"),
             "kapanan_sinyal": c("SELECT COUNT(*) FROM sinyaller WHERE durum='kapandi'"),
@@ -328,6 +336,21 @@ class KnowledgeBase:
         if mine:
             out["senin_islemlerin"] = summary(mine)
         return out
+
+    # ---- ayarlar (öğrenilen parametreler) ----
+    def setting(self, key: str) -> str | None:
+        r = self.db.execute("SELECT deger FROM ayarlar WHERE anahtar=?", (key,)).fetchone()
+        return r[0] if r else None
+
+    def setting_time(self, key: str) -> str | None:
+        r = self.db.execute("SELECT zaman FROM ayarlar WHERE anahtar=?", (key,)).fetchone()
+        return r[0] if r else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        self.db.execute("INSERT INTO ayarlar(anahtar, deger, zaman) VALUES (?,?,?) "
+                        "ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger, zaman=excluded.zaman",
+                        (key, value, now_iso()))
+        self.db.commit()
 
     # ---- playbook ----
     def playbook(self) -> str | None:
