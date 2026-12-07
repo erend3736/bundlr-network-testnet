@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+from collections import Counter, defaultdict
 from datetime import datetime
 
 import pandas as pd
@@ -135,6 +137,66 @@ def learn_from_signals(kb: KnowledgeBase) -> int:
     return len(rows)
 
 
+# Kısa vadeli, kaldıraçlı LONG/SHORT işlem için konu ağırlıkları
+CATEGORY_WEIGHT = {"risk_yonetimi": 3.0, "teknik": 3.0, "psikoloji": 2.0, "makro": 1.0, "temel": 1.0,
+                   "on_chain": 1.0, "diger": 0.5}
+STOP = {"olarak", "daha", "veya", "ancak", "eğer", "zaman", "durumda", "için", "gibi", "kadar", "olan",
+        "the", "and", "with", "when", "that", "this", "from", "into"}
+
+
+def _stems(text: str) -> frozenset[str]:
+    """Kaba Türkçe kök: kelimenin ilk 5 harfi (ekleri yok sayar)."""
+    words = re.findall(r"[a-zçğıöşü0-9]{4,}", text.lower())
+    return frozenset(w[:5] for w in words if w not in STOP)
+
+
+def select_book_lessons(rows: list[dict], limit: int = 120) -> list[dict]:
+    """Kitap derslerinden en değerlilerini seçer (ücretsiz, LLM yok).
+
+    Puan = konu ağırlığı × (kaç farklı kitapta benzer ders geçiyor). Benzer dersler tek temsilciyle alınır.
+    rows: {kaynak, baslik, icerik} ('icerik' "[kategori] kural\nGeçerli: ..." biçiminde).
+    """
+    items = []
+    for r in rows:
+        first = r["icerik"].split("\n", 1)[0]
+        m = re.match(r"\[(\w+)\]\s*(.*)", first)
+        kat, kural = (m.group(1), m.group(2)) if m else ("diger", first)
+        items.append(r | {"kategori": kat, "kural": kural, "kok": _stems(kural)})
+    # Ters dizin; çok yaygın kökler (derslerin %5'inden fazlası) benzerlik için bilgi taşımaz
+    df = Counter(k for it in items for k in it["kok"])
+    common = {k for k, c in df.items() if c > max(20, len(items) * 0.05)}
+    index = defaultdict(list)
+    for i, it in enumerate(items):
+        it["kok"] = it["kok"] - common
+        for k in it["kok"]:
+            index[k].append(i)
+
+    def similar(a, b) -> bool:
+        if not a["kok"] or not b["kok"]:
+            return False
+        return len(a["kok"] & b["kok"]) / len(a["kok"] | b["kok"]) >= 0.4
+
+    for i, it in enumerate(items):
+        cands = {j for k in it["kok"] for j in index[k] if j != i}
+        books = {items[j]["kaynak"] for j in cands if items[j]["kaynak"] != it["kaynak"] and similar(it, items[j])}
+        it["destek"] = 1 + len(books)
+        it["puan"] = CATEGORY_WEIGHT.get(it["kategori"], 0.5) * it["destek"]
+
+    chosen: list[dict] = []
+    for it in sorted(items, key=lambda x: -x["puan"]):
+        if len(chosen) >= limit:
+            break
+        if any(similar(it, c) for c in chosen):
+            continue  # aynı dersin başka kitaptaki kopyası zaten seçildi
+        chosen.append(it)
+    return chosen
+
+
+def _lesson_line(r: dict) -> str:
+    support = f", {r['destek']} kitapta" if r["destek"] > 1 else ""
+    return f"- [{r['kategori']}{support}] ({r['kaynak']}) {r['icerik'][:300]}"
+
+
 def update_playbook(kb: KnowledgeBase, from_books: bool = False) -> bool:
     """Hata dersleri + kitap dersleri + istatistiklerle playbook'u yeniden yaz.
     from_books=True: henüz kapanan işlem olmasa da yeni okunan kitaplara göre güncelle."""
@@ -144,14 +206,8 @@ def update_playbook(kb: KnowledgeBase, from_books: bool = False) -> bool:
     if not errors and not from_books:
         print("[ogren] henüz değerlendirilmiş tahmin yok; playbook değişmedi")
         return False
-    # Her kitaptan eşit pay (yalnız son kitap baskın olmasın); toplam ~120 ders
-    n_books = kb.db.execute("SELECT COUNT(DISTINCT kaynak) FROM notlar WHERE tur='kitap_dersi'").fetchone()[0] or 1
-    per_book = max(10, 120 // n_books)
-    books = kb.db.execute(
-        "SELECT kaynak, baslik, icerik FROM (SELECT kaynak, baslik, icerik, "
-        "ROW_NUMBER() OVER (PARTITION BY kaynak ORDER BY random()) rn FROM notlar WHERE tur='kitap_dersi') "
-        "WHERE rn <= ?", (per_book,)
-    ).fetchall()
+    books = select_book_lessons([dict(r) for r in kb.db.execute(
+        "SELECT kaynak, baslik, icerik FROM notlar WHERE tur='kitap_dersi'")])
     if not errors and not books:
         return False
     prompt = (
@@ -170,8 +226,8 @@ def update_playbook(kb: KnowledgeBase, from_books: bool = False) -> bool:
         "daha güçlü teyit) veya o modda sinyal vermeyi bırak.\n\n"
         "## Tahmin ve sinyallerden çıkarılan dersler (yeniden eskiye)\n"
         + "\n---\n".join(f"{r['kaynak']}: {r['icerik']}" for r in errors)
-        + "\n\n## Kitaplardan dersler (başlıklar)\n"
-        + "\n".join(f"- ({r['kaynak']}) {r['baslik']}: {r['icerik'][:300]}" for r in books)
+        + "\n\n## Kitaplardan dersler (önem sırasına göre; 'N kitapta' = birden çok kitabın tekrarladığı, daha güvenilir)\n"
+        + "\n".join(_lesson_line(r) for r in books)
     )
     resp = llm.client().beta.messages.create(
         max_tokens=8000, messages=[{"role": "user", "content": prompt}], **llm.common(effort="high")

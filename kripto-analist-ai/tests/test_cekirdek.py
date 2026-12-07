@@ -80,3 +80,18 @@ def test_news_importance_and_breaking():
              {"baslik": "Exchange hacked!", "onem": 3, "kaynak": "b", "url": "u2"},
              {"baslik": "Weekly recap", "onem": 0, "kaynak": "c", "url": "u3"}]
     assert [i["url"] for i in news.breaking(items)] == ["u1"]
+
+
+def test_select_book_lessons_prefers_category_and_consensus():
+    from analist.learning import select_book_lessons
+    rows = [
+        {"kaynak": "A", "baslik": "x", "icerik": "[risk_yonetimi] Her işlemde stop emri koymadan pozisyon açma"},
+        {"kaynak": "B", "baslik": "x", "icerik": "[risk_yonetimi] Stop emri koymadan asla pozisyon açma"},
+        {"kaynak": "C", "baslik": "x", "icerik": "[risk_yonetimi] Pozisyon açarken stop emri koymadan girme"},
+        {"kaynak": "A", "baslik": "x", "icerik": "[diger] Bitcoin 2009 yılında ortaya çıktı"},
+        {"kaynak": "B", "baslik": "x", "icerik": "[teknik] Hacimsiz kırılımlara güvenme, teyit bekle"},
+    ]
+    out = select_book_lessons(rows, limit=3)
+    assert out[0]["kategori"] == "risk_yonetimi" and out[0]["destek"] == 3   # 3 kitapta geçiyor
+    assert sum(o["kategori"] == "risk_yonetimi" for o in out) == 1          # kopyalar tek temsilci
+    assert [o["kategori"] for o in out] == ["risk_yonetimi", "teknik", "diger"]
