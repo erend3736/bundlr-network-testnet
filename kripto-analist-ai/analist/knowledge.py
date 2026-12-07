@@ -134,9 +134,16 @@ class KnowledgeBase:
         self.db.commit()
 
     # ---- analiz sayacı ----
-    def log_analysis(self, sembol: str, tetik: str) -> None:
-        self.db.execute("INSERT INTO analizler(sembol, tetik, zaman) VALUES (?,?,?)", (sembol, tetik, now_iso()))
+    def log_analysis(self, sembol: str, tetik: str, zaman: str | None = None) -> None:
+        """Bir Claude incelemesinde incelenen her coin; aynı incelemedeki coinler aynı 'zaman'ı paylaşır."""
+        self.db.execute("INSERT INTO analizler(sembol, tetik, zaman) VALUES (?,?,?)", (sembol, tetik, zaman or now_iso()))
         self.db.commit()
+
+    def calls_since(self, since_iso: str, tetikler: tuple[str, ...] = ("anlik", "haber", "pump")) -> int:
+        """Otomatik Claude incelemesi sayısı (kaç coin incelendiğinden bağımsız; günlük sınır için)."""
+        q = ",".join("?" * len(tetikler))
+        return self.db.execute(f"SELECT COUNT(DISTINCT zaman) FROM analizler WHERE zaman >= ? AND tetik IN ({q})",
+                               [since_iso, *tetikler]).fetchone()[0]
 
     def analyses_since(self, since_iso: str, sembol: str | None = None) -> int:
         sql, args = "SELECT COUNT(*) FROM analizler WHERE zaman >= ?", [since_iso]

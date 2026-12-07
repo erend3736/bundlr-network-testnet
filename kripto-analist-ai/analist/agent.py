@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from . import config, llm, market_data, market_overview, scanner, technical
 from .tracker import fmt
-from .knowledge import KnowledgeBase
+from .knowledge import KnowledgeBase, now_iso
 
 SYSTEM = """Sen deneyimli, disiplinli bir kripto piyasası analistisin. Hem teknik hem temel analiz yaparsın,
 okuduğun kitaplardan ve kendi geçmiş hatalarından öğrendiklerini uygularsın.
@@ -299,8 +299,9 @@ def find_opportunities(kb: KnowledgeBase, mode: str = "orta", candidates: list[d
             if tetik == "haber" else "PUMP/DUMP: aşağıdaki coin birkaç dakikada sert hareket etti."
     if not_:
         kaynak += "\n" + not_
+    call_ts = now_iso()
     for c in cands:
-        kb.log_analysis(c["sembol"], tetik)
+        kb.log_analysis(c["sembol"], tetik, call_ts)
     compact = [
         {"sembol": c["sembol"], "yon": c.get("yon", "long"), "puan": c["puan"], "nedenler": c["nedenler"], "ust_trend": c["ust_trend"],
          cfg["ana"]: {k: c["ana"][k] for k in ("fiyat", "trend_rejimi", "ema", "rsi14", "macd", "atr_%",
@@ -330,6 +331,9 @@ def find_opportunities(kb: KnowledgeBase, mode: str = "orta", candidates: list[d
     return report, [kb.signal(i) for i in created]
 
 
+MOD_ADI = {"kisa": "kısa süreli", "orta": "orta vade", "uzun": "uzun vade", "kural": "⚠️ kural tabanlı, Claude incelemedi"}
+
+
 def signal_text(s: dict) -> str:
     mid = (s["giris_alt"] + s["giris_ust"]) / 2
     short = s.get("yon") == "short"
@@ -340,7 +344,7 @@ def signal_text(s: dict) -> str:
     head = f"📉{lev_txt} SHORT AÇ" if short else (f"📈{lev_txt} LONG AÇ" if lev > 1 else "📈 SPOT AL (LONG)")
     in_zone = s["giris_alt"] <= s["olusturma_fiyati"] <= s["giris_ust"]
     return (
-        f"{head} #{s['id']} — {s['sembol']} ({s['zaman_dilimi']}, {s['mod']} vade)\n"
+        f"{head} #{s['id']} — {s['sembol']} ({s['zaman_dilimi']}, {MOD_ADI.get(s['mod'], s['mod'])})\n"
         f"{'Short' if short else 'Alım'} bölgesi: {fmt(s['giris_alt'])} – {fmt(s['giris_ust'])}  (şu an {fmt(s['olusturma_fiyati'])})\n"
         f"🛑 Stop: {fmt(s['stop'])}  (-%{pct(s['stop']):.1f})\n"
         f"🎯 Hedef 1: {fmt(s['hedef1'])}  (+%{pct(s['hedef1']):.1f})\n"

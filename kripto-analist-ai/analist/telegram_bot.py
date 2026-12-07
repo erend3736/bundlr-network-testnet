@@ -458,7 +458,7 @@ def _tradable_bases() -> set[str]:
 
 
 def _budget_left(kb: KnowledgeBase) -> int:
-    return (SAVER_MAX_DAY if saver_on() else MAX_ANALYSES_DAY) - kb.analyses_since(_since(24))
+    return (SAVER_MAX_DAY if saver_on() else MAX_ANALYSES_DAY) - kb.calls_since(_since(24))
 
 
 async def news_reaction(bot, items: list[dict]) -> None:
@@ -527,18 +527,42 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
     open_syms = {s["sembol"] for s in kb.open_signals()}
     for h in hits[:3]:
         icon = "🚀 PUMP" if h["tur"] == "pump" else "💥 DUMP"
-        can_analyze = (h["sembol"] not in open_syms and _budget_left(kb) > 0
-                       and kb.analyses_since(_since(2), h["sembol"]) == 0)
-        await broadcast(context.bot,
-                        f"{icon} {h['sembol']}: 5 dk {h['degisim_5dk']:+.1f}% · 15 dk {h['degisim_15dk']:+.1f}% "
-                        f"· fiyat {tracker.fmt(h['fiyat'])}\n"
-                        + ("🔎 İnceliyorum: kâr fırsatı var mı, long mu short mu…" if can_analyze else
-                           "Şimdilik inceleme yok (günlük sınır/zaten takipte). Kovalamayın, FOMO zarar ettirir."))
+        if h["sembol"] in open_syms:
+            continue
+        can_analyze = _budget_left(kb) > 0 and kb.analyses_since(_since(2), h["sembol"]) == 0
+        ch = lambda v: "—" if v is None else f"{v:+.1f}%"  # noqa: E731
+        head = (f"{icon} {h['sembol']}: 5 dk {ch(h['degisim_5dk'])} · 15 dk {ch(h['degisim_15dk'])} "
+                f"· fiyat {tracker.fmt(h['fiyat'])}\n")
         if can_analyze:
+            await broadcast(context.bot, head + "🔎 İnceliyorum: kâr fırsatı var mı, long mu short mu…")
             note = (f"Hareket: {json.dumps(h, ensure_ascii=False)}. Fiyat 5 dakikada %{h['degisim_5dk']}, "
                     f"15 dakikada %{h['degisim_15dk']} değişti.")
             await analyze_candidates(context.bot, "pump", sym_list=[h["sembol"]], tetik="pump", not_=note)
-            break  # dakikada en fazla bir inceleme
+            return  # dakikada en fazla bir inceleme
+        # Claude hakkı yok: öğrenilmiş kurallarla ücretsiz plan
+        def rule():
+            cands = scanner.scan("kisa", symbols=[h["sembol"]], top=2, min_score=-99)
+            want = "long" if h["tur"] == "pump" else "short"
+            c = next((x for x in cands if x["yon"] == want), None)
+            if not c:
+                return None
+            plan = pump.plan_from(h, c, bool(market_data.futures_symbol(h["sembol"])))
+            if not plan:
+                return None
+            plan["bitis"] = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat(timespec="seconds")
+            k = _kb()
+            return k.signal(k.add_signal(**plan))
+        try:
+            sig = await asyncio.to_thread(rule)
+        except Exception:
+            log.exception("kural planı hatası")
+            sig = None
+        if sig:
+            await broadcast(context.bot, head + "Claude hakkım bitti; kurallarımla plan çıkardım (düşük güven, en fazla 2x):")
+            await broadcast(context.bot, agent.signal_text(sig), entry_buttons(sig["id"]))
+            open_syms.add(h["sembol"])
+        else:
+            await broadcast(context.bot, head + "Trend/momentum teyidi yok, plan vermiyorum. Kovalamayın.")
 
 
 async def instant_job(context: ContextTypes.DEFAULT_TYPE):
@@ -584,7 +608,7 @@ async def tasarruf(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif arg in ("kapat", "kapali", "off"):
         SAVER_FILE.unlink(missing_ok=True)
     kb = _kb()
-    used = kb.analyses_since(_since(24))
+    used = kb.calls_since(_since(24))
     if saver_on():
         text = (f"💰 Tasarruf modu AÇIK.\n"
                 f"• Anlık fırsat incelemesi: günde en fazla {SAVER_MAX_DAY} (son 24 saatte {used})\n"

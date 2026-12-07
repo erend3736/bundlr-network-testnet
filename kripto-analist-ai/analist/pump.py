@@ -46,9 +46,10 @@ def detect(prices: dict[str, tuple[float, float]], now: float | None = None) -> 
         if hit:
             _alerted[sym] = now
             main = c15 if c15 is not None and abs(c15) >= abs(c5 or 0) else c5
-            out.append({"sembol": sym, "degisim_5dk": round(c5 or 0, 2), "degisim_15dk": round(c15 or 0, 2),
+            out.append({"sembol": sym, "degisim_5dk": None if c5 is None else round(c5, 2),
+                        "degisim_15dk": None if c15 is None else round(c15, 2),
                         "tur": "pump" if main > 0 else "dump", "fiyat": last, "hacim_24s": qv})
-    out.sort(key=lambda r: -max(abs(r["degisim_5dk"]), abs(r["degisim_15dk"])))
+    out.sort(key=lambda r: -max(abs(r["degisim_5dk"] or 0), abs(r["degisim_15dk"] or 0)))
     return out
 
 
@@ -66,3 +67,46 @@ def poll() -> list[dict]:
         if t.get("last"):
             prices[sym] = (float(t["last"]), float(t.get("quoteVolume") or 0))
     return detect(prices)
+
+
+RULE_MIN_SCORE = float(os.getenv("ANALIST_KURAL_ESIK", "4"))
+RULE_MAX_LEV = 2.0  # Claude'un incelemediği kural tabanlı planlarda kaldıraç en fazla 2x
+
+
+def plan_from(hit: dict, cand: dict, has_futures: bool) -> dict | None:
+    """Claude'suz, kural tabanlı pump/dump planı: zirveyi kovalamak yerine geri çekilmede giriş.
+
+    hit: detect() çıktısı; cand: scanner.scan('kisa') adayı (yon, puan, ana=5m snapshot).
+    Dönen sözlük doğrudan KnowledgeBase.add_signal'e verilebilir (bitis hariç).
+    """
+    from .agent import safe_leverage  # döngüsel içe aktarmayı önlemek için burada
+
+    yon = "long" if hit["tur"] == "pump" else "short"
+    if cand["yon"] != yon or cand["puan"] < RULE_MIN_SCORE:
+        return None  # hareket var ama trend/momentum teyidi yok: plan verme
+    if yon == "short" and not has_futures:
+        return None
+    a = cand["ana"]
+    price, atr = float(a["fiyat"]), float(a["atr14"])
+    if atr <= 0:
+        return None
+    sign = 1 if yon == "long" else -1
+    # Giriş: fiyatın 0,5-1,5 ATR gerisinde (geri çekilme / tepki), stop: bölgenin 1,5 ATR ötesi
+    z1, z2 = price - sign * 0.5 * atr, price - sign * 1.5 * atr
+    lo, hi = min(z1, z2), max(z1, z2)
+    mid = (lo + hi) / 2
+    stop = (lo - 1.5 * atr) if yon == "long" else (hi + 1.5 * atr)
+    risk = abs(mid - stop)
+    h1, h2 = mid + sign * 1.2 * risk, mid + sign * 2.2 * risk
+    if min(lo, stop, h1, h2) <= 0:
+        return None
+    stop_pct = risk / mid * 100
+    lev = min(RULE_MAX_LEV, safe_leverage(stop_pct)) if has_futures else 1.0
+    move = hit["degisim_5dk"] if hit["degisim_5dk"] is not None else hit["degisim_15dk"]
+    return {
+        "sembol": hit["sembol"], "yon": yon, "kaldirac": lev, "mod": "kural", "zaman_dilimi": "5m",
+        "olusturma_fiyati": price, "giris_alt": lo, "giris_ust": hi, "stop": stop, "hedef1": h1, "hedef2": h2,
+        "guven": 0.5,
+        "gerekce": (f"KURAL TABANLI (Claude incelemedi): {hit['tur']} %{move:+.1f}, kural puanı {cand['puan']} "
+                    f"({', '.join(cand['nedenler'][:3])}). Zirve kovalanmaz; {'geri çekilmede' if yon == 'long' else 'tepkide'} giriş."),
+    }

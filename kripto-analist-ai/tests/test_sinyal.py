@@ -177,3 +177,28 @@ def test_short_summary_keeps_verdict():
     rep = "\n".join([f"❌ C{i} short — neden" for i in range(12)] + ["🧭 KARAR: " + "Fed'i bekle " * 20])
     out = short_summary(rep, 5).splitlines()
     assert len(out) == 5 and out[-1].startswith("🧭 KARAR") and not out[-1].endswith("…")
+
+
+def test_rule_plan_for_pump():
+    from analist import pump
+    hit = {"sembol": "ERA/USDT", "tur": "pump", "degisim_5dk": 5.9, "degisim_15dk": None, "fiyat": 0.0535}
+    cand = {"yon": "long", "puan": 6, "nedenler": ["üst zaman dilimi yükselişte", "MACD yukarı kesişim"],
+            "ana": {"fiyat": 0.0535, "atr14": 0.0006}}
+    p = pump.plan_from(hit, cand, has_futures=True)
+    assert p["giris_ust"] < 0.0535 and p["stop"] < p["giris_alt"] < p["hedef1"] < p["hedef2"]
+    assert p["kaldirac"] <= 2 and p["mod"] == "kural"
+    assert pump.plan_from(hit, cand | {"puan": 2}, True) is None          # teyit yok
+    dump = hit | {"tur": "dump"}
+    assert pump.plan_from(dump, cand | {"yon": "short"}, has_futures=False) is None  # vadeli yoksa short yok
+    s = pump.plan_from(dump, cand | {"yon": "short"}, has_futures=True)
+    assert s["hedef2"] < s["hedef1"] < s["giris_alt"] <= s["giris_ust"] < s["stop"]
+
+
+def test_calls_since_counts_calls_not_coins(tmp_path):
+    kb = KnowledgeBase(tmp_path / "c.db")
+    for sym in ("A/USDT", "B/USDT", "C/USDT"):
+        kb.log_analysis(sym, "tarama", "2026-12-07T10:00:00+00:00")   # elle /firsat: sayılmaz
+    for sym in ("D/USDT", "E/USDT"):
+        kb.log_analysis(sym, "anlik", "2026-12-07T11:00:00+00:00")    # tek inceleme, 2 coin
+    kb.log_analysis("F/USDT", "pump", "2026-12-07T12:00:00+00:00")
+    assert kb.calls_since("2026-12-07T00:00:00+00:00") == 2
