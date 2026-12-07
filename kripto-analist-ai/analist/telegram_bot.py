@@ -350,6 +350,9 @@ def mark_entered(sid: int, price: float | None = None) -> str:
     if not s or s["durum"] not in ("bekliyor", "aktif"):
         return f"#{sid} artık açık değil (kapanmış ya da iptal)."
     live = market_data.last_price(s["sembol"])
+    if price and abs(price / live - 1) > 0.3:
+        return (f"⚠️ {tracker.fmt(price)} şu anki fiyattan ({tracker.fmt(live)}) çok farklı, "
+                f"yazım hatası olabilir (sıfır sayısına bak). Doğrusunu yaz: /giris {sid} fiyat")
     price = price or live
     upd = {"kullanici": "girdi", "kullanici_giris": price}
     if s["durum"] == "bekliyor":  # bölgeye gelmeden girdiyse onun fiyatından başlat
@@ -364,6 +367,16 @@ def mark_entered(sid: int, price: float | None = None) -> str:
             f"🎯 {tracker.fmt(s['hedef1'])} / {tracker.fmt(s['hedef2'])}\n"
             f"Zamanı gelince 'ŞİMDİ SAT/KAPAT' veya 'ŞİMDİ STOP OL' yazacağım. "
             f"Giriş fiyatın farklıysa: /giris {sid} fiyat{warn}")
+
+
+def half_closed(sid: int) -> str:
+    """Hedef 1'de yarısını kapattı: kalan yarı takipte (hesap zaten yarı kapanmış gibi yapılıyor)."""
+    s = _kb().signal(sid)
+    if not s or s["durum"] != "aktif":
+        return f"#{sid} zaten kapalı."
+    return (f"👍 Yarısı cebinde. #{sid} {s['sembol']} kalan yarı takipte.\n"
+            f"🛑 Stop artık girişte: {tracker.fmt(s['stop_guncel'])} (zarar etmez, en kötü başa baş)\n"
+            f"🎯 Hedef 2: {tracker.fmt(s['hedef2'])} · Gelince 'ŞİMDİ KAPAT' yazacağım.")
 
 
 def mark_exited(sid: int) -> str:
@@ -417,9 +430,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text = f"👍 #{sid} girmedin. Sessizce izleyip sadece sonucu (öğrenmek için) bildireceğim."
         elif action == "c":
             text = await asyncio.to_thread(mark_exited, sid)
+        elif action == "h":
+            text = half_closed(sid)
         else:
             return
-        await q.edit_message_reply_markup(reply_markup=None)
+        keep = _keyboard([("🚪 Kalanı da kapattım", f"c:{sid}")]) if action == "h" else None
+        await q.edit_message_reply_markup(reply_markup=keep)
     except Exception as exc:
         log.exception("buton hatası")
         text = f"⚠️ Hata: {exc}"

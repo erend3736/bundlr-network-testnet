@@ -114,8 +114,16 @@ def manual_close(s: dict, price: float) -> dict:
             "kullanici_cikis": price, "cikis_zamani": now_iso(), "r_katsayi": r_multiple(m, p)}
 
 
+def user_entry(s: dict) -> float | None:
+    """Kullanıcının giriş fiyatı; botun girişinden %30'dan fazla sapıyorsa (yazım hatası) botunkini kullan."""
+    bot, user = s.get("giris_fiyati"), s.get("kullanici_giris")
+    if user and bot and abs(user / bot - 1) > 0.3:
+        return bot
+    return user or bot
+
+
 def _pnl_pct(s: dict, exit_price: float) -> str:
-    entry = s.get("kullanici_giris") or s.get("giris_fiyati")
+    entry = user_entry(s)
     if not entry:
         return ""
     pct = (exit_price / entry - 1) * 100 * (-1 if s.get("yon") == "short" else 1)
@@ -154,7 +162,8 @@ def message(kind: str, s: dict, upd: dict) -> tuple[str, list[tuple[str, str]] |
                f"{'👉 ŞİMDİ' if user == 'girdi' else 'Önerilen:'} pozisyonun YARISINI {close_word}, "
                f"stop'u girişe ({fmt(upd['stop_guncel'])}) çek. Kalan yarı için hedef 2: {fmt(s['hedef2'])}"
                + _pnl_pct(s, s["hedef1"]))
-        return txt, ([("🚪 Tamamen çıktım", f"c:{sid}")] if user == "girdi" else None)
+        return txt, ([("✅ Yarısını kapattım", f"h:{sid}"), ("🚪 Tamamen çıktım", f"c:{sid}")]
+                     if user == "girdi" else None)
     if kind == "tp2":
         return (f"🎯 ŞİMDİ {close_word} — #{sid} {sym} hedef 2'ye ulaştı: {fmt(s['hedef2'])}"
                 f"{_pnl_pct(s, s['hedef2'])} · sonuç {upd['r_katsayi']:+}R"), None
