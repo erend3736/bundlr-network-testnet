@@ -13,9 +13,15 @@ SERVICE="kripto-analist"
 
 [ "$(id -u)" -eq 0 ] || { echo "Root olarak çalıştırın (sudo -i)."; exit 1; }
 
-echo "==> Paketler kuruluyor"
-apt-get update -qq
-apt-get install -y -qq python3 python3-venv git >/dev/null
+# Ubuntu'nun "needrestart" aracı kurulum sırasında hizmetleri yeniden başlatıp takılabiliyor; kapat.
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
+
+echo "==> Paketler kontrol ediliyor"
+if ! (command -v git >/dev/null && python3 -c "import venv, ensurepip" 2>/dev/null); then
+  echo "    (eksik paketler kuruluyor, 1-2 dakika)"
+  apt-get update -qq
+  apt-get install -y -qq python3 python3-venv git >/dev/null
+fi
 
 echo "==> Kod indiriliyor"
 if [ -d "$DIR/.git" ]; then
@@ -25,7 +31,7 @@ else
 fi
 APP="$DIR/kripto-analist-ai"
 
-echo "==> Python ortamı hazırlanıyor"
+echo "==> Python ortamı hazırlanıyor (3-6 dakika sürebilir, ekran bir süre durgun kalabilir)"
 python3 -m venv "$APP/.venv"
 "$APP/.venv/bin/pip" install -q --upgrade pip
 "$APP/.venv/bin/pip" install -q -r "$APP/requirements.txt"
