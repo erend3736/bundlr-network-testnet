@@ -142,3 +142,31 @@ def test_short_summary_extracts_kisa():
     rep = "## KISA\n- 📍 **BTC** 47.015 $, güçlü düşüş\n- 🧭 Karar: BEKLE\n\n## Teknik Görünüm\n| a | b |\nuzun metin"
     assert short_summary(rep) == "📍 BTC 47.015 $, güçlü düşüş\n🧭 Karar: BEKLE"
     assert short_summary("# Başlık\nsatır1\n|tablo|\nsatır2", 2) == "satır1\nsatır2"
+
+
+def test_pump_detect():
+    from analist import pump
+    pump._history.clear(); pump._alerted.clear()
+    t0 = 1_000_000.0
+    for i in range(6):  # 5 dakika boyunca dakikada bir
+        hits = pump.detect({"PEPE/USDT": (1.0 + 0.01 * i, 5e7), "BTC/USDT": (50000, 1e9),
+                            "TINY/USDT": (1.0 + 0.05 * i, 1e5)}, now=t0 + 60 * i)
+    assert [h["sembol"] for h in hits] == ["PEPE/USDT"] and hits[0]["tur"] == "pump"
+    assert pump.detect({"PEPE/USDT": (1.2, 5e7)}, now=t0 + 400) == []  # bekleme süresi
+
+
+def test_safe_leverage_and_margin():
+    from analist.agent import safe_leverage, margin_for
+    assert safe_leverage(1.5) == 5      # dar stop -> en fazla 5x
+    assert safe_leverage(10) == 3       # %10 stop -> 3x (likidasyon ~%33)
+    assert safe_leverage(40) == 1
+    assert round(margin_for(2.0, 5)) == 20   # 100$ kasa, %2 risk, %2 stop, 5x -> 20$ teminat
+
+
+def test_signal_text_leverage():
+    from analist import agent
+    s = dict(id=7, sembol="ETH/USDT", yon="short", kaldirac=3, zaman_dilimi="5m", mod="kisa", giris_alt=2950,
+             giris_ust=2980, olusturma_fiyati=2990, stop=3010, hedef1=2920, hedef2=2890, guven=0.72, gerekce="x",
+             olusturma="2026-12-07T00:00:00+00:00", bitis="2026-12-07T02:00:00+00:00")
+    t = agent.signal_text(s)
+    assert t.startswith("📉 3x SHORT AÇ #7") and "teminat × 3x" in t and "likidasyon" in t

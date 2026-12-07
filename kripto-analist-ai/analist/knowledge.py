@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS sinyaller (
     id INTEGER PRIMARY KEY,
     sembol TEXT NOT NULL,
     yon TEXT NOT NULL DEFAULT 'long',  -- long (alım) | short (açığa satış)
+    kaldirac REAL NOT NULL DEFAULT 1,  -- önerilen kaldıraç (1-5x)
     mod TEXT NOT NULL,            -- kisa | orta | uzun
     zaman_dilimi TEXT NOT NULL,   -- sinyalin kurulduğu ana zaman dilimi
     olusturma TEXT NOT NULL,
@@ -126,7 +127,8 @@ class KnowledgeBase:
         """Eski veritabanlarına yeni sütunları ekle (sunucudaki mevcut veri korunur)."""
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(sinyaller)")}
         for name, ddl in (("yon", "TEXT NOT NULL DEFAULT 'long'"), ("kullanici", "TEXT"),
-                          ("kullanici_giris", "REAL"), ("kullanici_cikis", "REAL")):
+                          ("kullanici_giris", "REAL"), ("kullanici_cikis", "REAL"),
+                          ("kaldirac", "REAL NOT NULL DEFAULT 1")):
             if name not in cols:
                 self.db.execute(f"ALTER TABLE sinyaller ADD COLUMN {name} {ddl}")
         self.db.commit()
@@ -246,10 +248,10 @@ class KnowledgeBase:
     def add_signal(self, **s) -> int:
         cur = self.db.execute(
             "INSERT INTO sinyaller(sembol, yon, mod, zaman_dilimi, olusturma, bitis, olusturma_fiyati, giris_alt,"
-            " giris_ust, stop, stop_guncel, hedef1, hedef2, guven, gerekce) VALUES (:sembol, :yon, :mod,"
+            " giris_ust, stop, stop_guncel, hedef1, hedef2, guven, gerekce, kaldirac) VALUES (:sembol, :yon, :mod,"
             " :zaman_dilimi, :olusturma, :bitis, :olusturma_fiyati, :giris_alt, :giris_ust, :stop, :stop, :hedef1,"
-            " :hedef2, :guven, :gerekce)",
-            {"olusturma": now_iso(), "yon": "long", **s},
+            " :hedef2, :guven, :gerekce, :kaldirac)",
+            {"olusturma": now_iso(), "yon": "long", "kaldirac": 1, **s},
         )
         self.db.commit()
         return cur.lastrowid

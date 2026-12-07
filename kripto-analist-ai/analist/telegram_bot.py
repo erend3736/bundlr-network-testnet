@@ -16,6 +16,7 @@ Ortam değişkenleri:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
@@ -26,7 +27,7 @@ from pathlib import Path
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import agent, config, learning, library, market_data, market_overview, news, scanner, tracker
+from . import agent, config, learning, library, market_data, market_overview, news, pump, scanner, tracker
 from .knowledge import KnowledgeBase
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
@@ -86,6 +87,8 @@ YARDIM = """Kripto Analist AI 🤖
 /kimlik — Telegram kullanıcı kimliğiniz
 
 📚 Bir PDF/TXT kitap gönderin: okuyup ders çıkarır.
+🚀 Pump/dump avcısı: her dakika bütün coinlere bakar; 5 dakikada %{p5:g} ya da 15 dakikada %{p15:g}
+   hareket eden coini hemen bildirir ve kâr fırsatı var mı inceler (en fazla 5x kaldıraç önerir).
 ⚡ Anlık fırsat: {anlik}. Güçlü bir LONG veya SHORT kurulumu çıkınca hemen yazar.
 🔔 Sinyalleri Binance'ten {saniye} saniyede bir izler. Fiyat giriş bölgesine gelince "GİR" yazıp
    "Girdin mi?" diye sorar. ✅ Girdim derseniz pozisyonunuzu takip eder; hedefte "ŞİMDİ SAT/KAPAT",
@@ -162,7 +165,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _authorized(update):
         return await _deny(update)
     await update.message.reply_text(
-        YARDIM.format(saniye=config.TRACK_SECONDS, kaynak=len(config.NEWS_FEEDS), haber_dk=config.NEWS_MINUTES, otomatik=", ".join(f"{m} her {h:g} saatte" for m, h in AUTO_SCANS.items()) or "kapalı",
+        YARDIM.format(p5=pump.PUMP_5M, p15=pump.PUMP_15M, saniye=config.TRACK_SECONDS, kaynak=len(config.NEWS_FEEDS), haber_dk=config.NEWS_MINUTES, otomatik=", ".join(f"{m} her {h:g} saatte" for m, h in AUTO_SCANS.items()) or "kapalı",
                      anlik=(f"{', '.join(INSTANT_MODES)} her {INSTANT_MINUTES:g} dakikada, günde en fazla {MAX_ANALYSES_DAY} inceleme"
                             if INSTANT_MINUTES > 0 and INSTANT_MODES else "kapalı"))
     )
@@ -487,18 +490,48 @@ async def analyze_candidates(bot, mode: str, cands: list[dict] | None = None, sy
         return
     async with _scan_lock:
         def work():
-            cs = cands or scanner.scan(mode, symbols=sym_list, top=2, min_score=-99)
+            cs = cands or scanner.scan("kisa" if mode == "pump" else mode, symbols=sym_list, top=2, min_score=-99)
             if not cs:
                 return None, []
             return agent.find_opportunities(_kb(), mode, candidates=cs, tetik=tetik, not_=not_)
         report, sigs = await asyncio.to_thread(work)
     if report is None:
         return
-    head = "⚡ ANLIK FIRSAT" if tetik == "anlik" else "📰 HABER + ANALİZ"
-    if sigs or tetik == "haber":
+    head = {"anlik": "⚡ ANLIK FIRSAT", "pump": "🚀 PUMP/DUMP İNCELEMESİ"}.get(tetik, "📰 HABER + ANALİZ")
+    if sigs or tetik in ("haber", "pump"):
         await broadcast(bot, f"{head}\n{agent.short_summary(report, 10)}")
     for sig in sigs:
         await broadcast(bot, agent.signal_text(sig), entry_buttons(sig["id"]))
+
+
+PUMP_SECONDS = int(os.getenv("ANALIST_PUMP_SANIYE", "60"))
+
+
+async def pump_job(context: ContextTypes.DEFAULT_TYPE):
+    """Dakikada bir: sert yükselen/düşen coinleri yakala, hemen bildir, Claude'a incelet."""
+    try:
+        hits = await asyncio.to_thread(pump.poll)
+    except Exception:
+        log.exception("pump tarama hatası")
+        return
+    if not hits:
+        return
+    kb = _kb()
+    open_syms = {s["sembol"] for s in kb.open_signals()}
+    for h in hits[:3]:
+        icon = "🚀 PUMP" if h["tur"] == "pump" else "💥 DUMP"
+        can_analyze = (h["sembol"] not in open_syms and _budget_left(kb) > 0
+                       and kb.analyses_since(_since(2), h["sembol"]) == 0)
+        await broadcast(context.bot,
+                        f"{icon} {h['sembol']}: 5 dk {h['degisim_5dk']:+.1f}% · 15 dk {h['degisim_15dk']:+.1f}% "
+                        f"· fiyat {tracker.fmt(h['fiyat'])}\n"
+                        + ("🔎 İnceliyorum: kâr fırsatı var mı, long mu short mu…" if can_analyze else
+                           "Şimdilik inceleme yok (günlük sınır/zaten takipte). Kovalamayın, FOMO zarar ettirir."))
+        if can_analyze:
+            note = (f"Hareket: {json.dumps(h, ensure_ascii=False)}. Fiyat 5 dakikada %{h['degisim_5dk']}, "
+                    f"15 dakikada %{h['degisim_15dk']} değişti.")
+            await analyze_candidates(context.bot, "pump", sym_list=[h["sembol"]], tetik="pump", not_=note)
+            break  # dakikada en fazla bir inceleme
 
 
 async def instant_job(context: ContextTypes.DEFAULT_TYPE):
@@ -705,6 +738,8 @@ def main() -> None:
     if ALLOWED:
         jq = app.job_queue
         jq.run_repeating(track_job, interval=config.TRACK_SECONDS, first=10)  # sinyal takibi
+        if PUMP_SECONDS > 0:
+            jq.run_repeating(pump_job, interval=PUMP_SECONDS, first=60, name="pump")
         jq.run_repeating(news_job, interval=config.NEWS_MINUTES * 60, first=30)  # haber + son dakika
         jq.run_repeating(learn_job, interval=3 * 3600, first=300)   # kitap + öğrenme
         if INSTANT_MINUTES > 0 and INSTANT_MODES:

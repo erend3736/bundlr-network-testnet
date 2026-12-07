@@ -138,12 +138,14 @@ def message(kind: str, s: dict, upd: dict) -> tuple[str, list[tuple[str, str]] |
     if kind == "al":
         if user == "girdi":
             return f"📍 #{sid} {sym}: fiyat giriş bölgesine geldi ({fmt(upd['giris_fiyati'])}). Pozisyonun takipte.", None
-        head = "🔴 SHORT GİR" if is_short else "🟢 LONG GİR (AL)"
+        lev = float(s.get("kaldirac") or 1)
+        lx = f"{lev:g}x " if lev > 1 else ""
+        head = f"🔴 {lx}SHORT GİR" if is_short else (f"🟢 {lx}LONG GİR" if lev > 1 else "🟢 LONG GİR (AL)")
         return (
             f"{head} — #{sid} {sym}\n"
             f"Fiyat giriş bölgesinde: {fmt(upd['giris_fiyati'])}\n"
             f"🛑 Stop: {fmt(s['stop'])} · 🎯 Hedef 1: {fmt(s['hedef1'])} · Hedef 2: {fmt(s['hedef2'])}\n"
-            + ("Short = vadeli (futures) işlem. Kaldıraç kullanacaksan düşük tut (en fazla 2-3x) ve stop'u borsaya da gir.\n" if is_short else "Stop emrini borsaya da girmeni öneririm.\n")
+            + ("Vadeli (futures) işlem. 5x'in üstüne çıkma ve stop'u borsaya MUTLAKA gir.\n" if is_short or lev > 1 else "Stop emrini borsaya da girmeni öneririm.\n")
             + "\nİşleme girdin mi?",
             [("✅ Girdim", f"g:{sid}"), ("❌ Girmedim", f"n:{sid}")],
         )

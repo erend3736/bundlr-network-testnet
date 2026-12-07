@@ -59,6 +59,12 @@ Artık bot yalnızca size cevap verir (başkaları API kredinizi harcayamaz).
 3. **Girdim**e basarsanız pozisyonunuz takibe alınır. Hedef 1'de "ŞİMDİ YARISINI SAT/KAPAT", hedef 2'de "ŞİMDİ SAT/KAPAT", stop'ta "🛑 ŞİMDİ STOP OL" mesajı gelir. Erken çıkarsanız **🚪 Çıktım** butonuna ya da `/cikis 12`ye basın.
 4. Son dakika haberinde pozisyonunuzun olduğu coin geçerse hemen uyarır ve haberi grafikle birlikte değerlendirip "KAPAT" ya da "KORU" der.
 
+### Pump/dump avcısı ve kaldıraç
+
+- Bot her dakika bütün coinlere bakar. Bir coin 5 dakikada %4 ya da 15 dakikada %7 hareket ederse hemen "🚀 PUMP" / "💥 DUMP" mesajı atar ve inceler: hareket sürecek mi (long), yoruldu mu (short), yoksa uzak mı durmalı.
+- Her sinyalde kaldıraç önerisi vardır (en fazla **5x**). Kaldıraç stop mesafesine göre seçilir: likidasyon her zaman stop'un en az 3 katı uzakta kalır.
+- "💼 Kasa yönetimi" satırı, stop olursanız kasanızın yalnız %2'sini kaybedeceğiniz teminatı söyler (100$ kasaya göre; kasanız 500$ ise 5 ile çarpın).
+
 ⚠️ Short, vadeli (futures) işlemdir. Kaldıraç kullanacaksanız düşük tutun (en fazla 2-3x) ve stop emrini mutlaka borsaya da girin. Bot emir göndermez, siz işlem yaparsınız. Günde en fazla 12 anlık inceleme yapılır (Claude kredisini korumak için); `ANALIST_MAX_ANALIZ_GUN` ile değiştirilebilir.
 | `/analiz BTC` | Tek coin için tam analiz; rapor mesaj + dosya olarak gelir |
 | `/analiz ETH FOMC'ye odaklan` | Ek talimatlı analiz |

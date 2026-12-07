@@ -101,7 +101,7 @@ def learn_from_signals(kb: KnowledgeBase) -> int:
         "SELECT * FROM sinyaller WHERE durum='kapandi' AND ders_alindi=0 ORDER BY id")]
     for sig in rows:
         detail = {k: sig[k] for k in (
-            "sembol", "yon", "mod", "zaman_dilimi", "olusturma", "olusturma_fiyati", "giris_alt", "giris_ust", "stop",
+            "sembol", "yon", "kaldirac", "mod", "zaman_dilimi", "olusturma", "olusturma_fiyati", "giris_alt", "giris_ust", "stop",
             "hedef1", "hedef2", "guven", "gerekce", "giris_fiyati", "giris_zamani", "tp1_vuruldu",
             "cikis_fiyati", "cikis_zamani", "sonuc", "r_katsayi", "kullanici", "kullanici_giris", "kullanici_cikis")}
         try:  # stop sonrası fiyat ne yaptı? (stop çok mu dardı anlamak için)

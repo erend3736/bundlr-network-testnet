@@ -27,7 +27,9 @@ okuduğun kitaplardan ve kendi geçmiş hatalarından öğrendiklerini uygulars�
 - Tek sembol analizinde sonunda `tahmin_kaydet` aracını tam bir kez çağır (güvenin düşükse yön
   "yatay" ve düşük güven ver; kalibrasyonun puanlanacak). Fırsat taramasında bunun yerine
   `sinyal_ver` kullanılır. Sinyal LONG (yükseliş, spot alım) ya da SHORT (düşüş, vadeli açığa satış)
-  olabilir; düşüş trendinde zorla long arama, short değerlendir. Short'ta kaldıraç önerirsen en fazla 2-3x.
+  olabilir; düşüş trendinde zorla long arama, short değerlendir. Her sinyale kaldıraç öner (1-5x, asla
+  5x üstü): güven yüksek ve stop dar ise 3-5x, belirsizlikte 1-2x. Short ve kaldıraç için önce
+  `vadeli_durum` ile coinin vadelide olduğunu ve fonlamayı kontrol et; kalabalık tarafa katılma.
 - Haberleri ve teknik görünümü birleştir: güçlü bir olumsuz haber long kurulumunu bozar, olumlu haber
   short kurulumunu bozar. Haber ile teknik çelişiyorsa sinyal verme.
 - Kısa zaman dilimlerinde (1m, 5m, 15m) gürültü çoktur; her zaman üst zaman dilimiyle teyit et.
@@ -126,7 +128,35 @@ def build_tools(kb: KnowledgeBase, recorded: list[int]):
         recorded.append(pid)
         return f"Kaydedildi: tahmin #{pid}, giriş {giris}, bitiş {bitis}"
 
-    return [teknik_gorunum, son_haberler, piyasa_genel, bilgi_ara, tahmin_kaydet]
+    @beta_tool
+    def vadeli_durum(sembol: str) -> str:
+        """Coinin Binance vadeli piyasa durumu: vadelide var mı (short/kaldıraç mümkün mü), fonlama oranı (hangi taraf kalabalık) ve açık pozisyon büyüklüğü.
+
+        Args:
+            sembol: Spot paritesi, örn. SOL/USDT.
+        """
+        return json.dumps(market_data.futures_info(sembol), ensure_ascii=False)
+
+    return [teknik_gorunum, son_haberler, piyasa_genel, bilgi_ara, vadeli_durum, tahmin_kaydet]
+
+
+MAX_KALDIRAC = min(5.0, float(os.getenv("ANALIST_MAX_KALDIRAC", "5")))
+RISK_PER_TRADE = float(os.getenv("ANALIST_ISLEM_RISKI", "2"))  # kasanın % kaçı tek işlemde riske girer
+
+
+def safe_leverage(stop_pct: float) -> float:
+    """Likidasyon stop'tan en az 3 kat uzakta kalacak en yüksek kaldıraç (1-5x, tam sayı).
+    Yaklaşık likidasyon mesafesi %100/kaldıraç; bunun stop mesafesinin 3 katı olması istenir."""
+    if stop_pct <= 0:
+        return 1.0
+    return float(max(1, min(int(MAX_KALDIRAC), int(100 / (3 * stop_pct)))))
+
+
+def margin_for(stop_pct: float, lev: float, balance: float = 100.0) -> float:
+    """Stop olunursa kasanın RISK_PER_TRADE %'i kaybedilecek teminat miktarı."""
+    if stop_pct <= 0:
+        return 0.0
+    return min(balance, balance * RISK_PER_TRADE / (stop_pct * lev))
 
 
 MIN_GUVEN = float(os.getenv("ANALIST_MIN_GUVEN", "0.6"))
@@ -141,7 +171,7 @@ def build_signal_tool(kb: KnowledgeBase, mode: str, created: list[int]):
     @beta_tool
     def sinyal_ver(
         sembol: str, yon: str, zaman_dilimi: str, giris_alt: float, giris_ust: float, stop: float,
-        hedef1: float, hedef2: float, sure_saat: int, guven: float, gerekce: str,
+        hedef1: float, hedef2: float, sure_saat: int, guven: float, gerekce: str, kaldirac: float = 1,
     ) -> str:
         """Bir LONG (alım) veya SHORT (açığa satış) fırsatı için sinyal oluşturur. Sistem Binance fiyatını birkaç saniyede bir izler; fiyat giriş bölgesine gelince kullanıcıya GİR mesajı gönderip girip girmediğini sorar, hedeflerde KAPAT, stop'ta STOP OL bildirimi gönderir.
 
@@ -157,6 +187,8 @@ def build_signal_tool(kb: KnowledgeBase, mode: str, created: list[int]):
             sure_saat: Sinyalin geçerlilik süresi, saat.
             guven: Kârla kapanma olasılığı tahmini, 0 ile 1 arası.
             gerekce: Kısa gerekçe: teknik kurulum, temel/haber durumu, kullanılan dersler.
+            kaldirac: Önerilen kaldıraç 1-5 (vadeli). Güven ve volatiliteye göre seç; emin değilsen düşük tut.
+                Sistem, likidasyon stop'tan güvenli uzaklıkta kalacak şekilde gerekirse düşürür.
         """
         yon = yon.strip().lower()
         if yon == "long":
@@ -172,6 +204,12 @@ def build_signal_tool(kb: KnowledgeBase, mode: str, created: list[int]):
         rr1, rr2 = abs(hedef1 - mid) / risk, abs(hedef2 - mid) / risk
         if rr1 < 1.0 or rr2 < 2.0:
             return f"REDDEDİLDİ: ödül/risk yetersiz (hedef1 {rr1:.2f}R, hedef2 {rr2:.2f}R; en az 1R ve 2R gerekli)."
+        stop_pct = risk / mid * 100
+        lev = max(1.0, min(float(kaldirac or 1), safe_leverage(stop_pct)))
+        if (yon == "short" or lev > 1) and not market_data.futures_symbol(sembol):
+            if yon == "short":
+                return f"REDDEDİLDİ: {sembol} Binance vadelide yok, short açılamaz."
+            lev = 1.0
         need = MIN_GUVEN_MOD.get(mode, MIN_GUVEN)
         if guven < need:
             return f"REDDEDİLDİ: güven {guven} < en az {need}. Emin değilsen sinyal verme."
@@ -184,12 +222,12 @@ def build_signal_tool(kb: KnowledgeBase, mode: str, created: list[int]):
             return f"HATA: giriş bölgesi güncel fiyattan ({price}) çok uzak; bu modda en fazla %{MAX_UZAKLIK[mode]*100:.0f}."
         bitis = (datetime.now(timezone.utc) + timedelta(hours=sure_saat)).isoformat(timespec="seconds")
         sid = kb.add_signal(
-            sembol=sembol, yon=yon, mod=mode, zaman_dilimi=zaman_dilimi, bitis=bitis, olusturma_fiyati=price,
+            sembol=sembol, yon=yon, kaldirac=lev, mod=mode, zaman_dilimi=zaman_dilimi, bitis=bitis, olusturma_fiyati=price,
             giris_alt=giris_alt, giris_ust=giris_ust, stop=stop, hedef1=hedef1, hedef2=hedef2,
             guven=guven, gerekce=gerekce,
         )
         created.append(sid)
-        return f"{yon.upper()} sinyal #{sid} oluşturuldu ve takibe alındı (güncel fiyat {price}, hedef1 {rr1:.1f}R, hedef2 {rr2:.1f}R)."
+        return f"{yon.upper()} {lev:g}x sinyal #{sid} oluşturuldu ve takibe alındı (güncel fiyat {price}, hedef1 {rr1:.1f}R, hedef2 {rr2:.1f}R)."
 
     return sinyal_ver
 
@@ -218,6 +256,11 @@ Adaylar:
 
 
 MOD_NOTU = {
+    "pump": ("PUMP/DUMP AVI: coin birkaç dakikada sert hareket etti. Üç seçeneği tart: (1) momentum sürüyor -> "
+             "küçük bir geri çekilmede ya da kırılım teyidinde LONG (zirveyi kovalama!), (2) hareket tükeniyor "
+             "(uzun fitil, RSI aşırı, hacim düşüyor, fonlama çok pozitif) -> SHORT, (3) belirsiz -> sinyal verme. "
+             "Hareketin nedenini web aramasıyla bul (listeleme, haber, hack, balina). Sebepsiz pump'larda dikkatli ol. "
+             "Stop'u dar tut, hedefler 1-3 saatte ulaşılabilir olsun, sure_saat 1-6. Güven en az 0,7."),
     "kisa": ("KISA SÜRELİ İŞLEM (1-6 saat): hedefler 1-2 saatte ulaşılabilir olmalı (5m/15m ATR'ye göre "
              "gerçekçi, hedef1 genelde %0,8-2). Yalnız emin olduğun, trendi 1h ile aynı yönde ve hacimle "
              "desteklenen kurulumlarda sinyal ver; güven en az 0,7. Haber/FOMC saatine 1 saatten az kaldıysa "
@@ -232,6 +275,9 @@ def find_opportunities(kb: KnowledgeBase, mode: str = "orta", candidates: list[d
     tetik: tarama | anlik | haber — analiz günlüğüne yazılır (günlük sınır için).
     Dönüş: (kısa rapor metni, oluşturulan sinyaller)
     """
+    tool_mode = mode
+    if mode == "pump":
+        tool_mode, mode = "pump", "kisa"
     cfg = scanner.MODES[mode]
     if candidates is None:
         uni = scanner.universe()
@@ -242,7 +288,8 @@ def find_opportunities(kb: KnowledgeBase, mode: str = "orta", candidates: list[d
     else:
         cands = candidates
         kaynak = "ANLIK FIRSAT: aşağıdaki aday(lar) az önce güçlü sinyal üretti." if tetik == "anlik" else \
-            "HABER TETİKLİ: aşağıdaki coin(ler) son dakika haberinde geçti; haberi ve teknik görünümü birleştir."
+            "HABER TETİKLİ: aşağıdaki coin(ler) son dakika haberinde geçti; haberi ve teknik görünümü birleştir." \
+            if tetik == "haber" else "PUMP/DUMP: aşağıdaki coin birkaç dakikada sert hareket etti."
     if not_:
         kaynak += "\n" + not_
     for c in cands:
@@ -257,7 +304,7 @@ def find_opportunities(kb: KnowledgeBase, mode: str = "orta", candidates: list[d
     tools = [*build_tools(kb, []), build_signal_tool(kb, mode, created), *SERVER_TOOLS]
     tools = [t for t in tools if getattr(t, "name", None) != "tahmin_kaydet"]
     user = FIRSAT_TALIMAT.format(
-        mod_notu=MOD_NOTU.get(mode, ""), mod_ad=cfg["ad"], kaynak=kaynak, ana=cfg["ana"], ek=", ".join(cfg["ek"]), ust=cfg["ust"],
+        mod_notu=MOD_NOTU.get(tool_mode, ""), mod_ad=cfg["ad"], kaynak=kaynak, ana=cfg["ana"], ek=", ".join(cfg["ek"]), ust=cfg["ust"],
         istatistik=json.dumps(kb.signal_stats(), ensure_ascii=False),
         adaylar=json.dumps(compact, ensure_ascii=False),
     )
@@ -280,7 +327,10 @@ def signal_text(s: dict) -> str:
     mid = (s["giris_alt"] + s["giris_ust"]) / 2
     short = s.get("yon") == "short"
     pct = lambda x: abs(x / mid - 1) * 100  # noqa: E731
-    head = "📉 YENİ SHORT FIRSATI" if short else "📈 YENİ LONG FIRSATI"
+    lev = float(s.get("kaldirac") or 1)
+    stop_pct = abs(s["stop"] / mid - 1) * 100
+    lev_txt = f" {lev:g}x" if lev > 1 else ""
+    head = f"📉{lev_txt} SHORT AÇ" if short else (f"📈{lev_txt} LONG AÇ" if lev > 1 else "📈 SPOT AL (LONG)")
     in_zone = s["giris_alt"] <= s["olusturma_fiyati"] <= s["giris_ust"]
     return (
         f"{head} #{s['id']} — {s['sembol']} ({s['zaman_dilimi']}, {s['mod']} vade)\n"
@@ -289,8 +339,11 @@ def signal_text(s: dict) -> str:
         f"🎯 Hedef 1: {fmt(s['hedef1'])}  (+%{pct(s['hedef1']):.1f})\n"
         f"🎯 Hedef 2: {fmt(s['hedef2'])}  (+%{pct(s['hedef2']):.1f})\n"
         f"Güven: %{s['guven']*100:.0f} · ⏱ İşlem süresi: ~{_hours(s)} saat (en geç {_tr_time(s['bitis'])})\n"
-        f"Neden: {_short(s['gerekce'], 220)}\n\n"
-        + ("Short = vadeli (futures) işlem; kaldıraç en fazla 2-3x, stop'u borsaya da gir.\n" if short else "")
+        f"Neden: {_short(s['gerekce'], 220)}\n"
+        f"💼 Kasa yönetimi: 100$ kasada en fazla {margin_for(stop_pct, lev):.0f}$ teminat"
+        f"{f' × {lev:g}x' if lev > 1 else ''} (stop olursa kasanın %{RISK_PER_TRADE:g}'si gider)\n"
+        + (f"Kaldıraçta %{100 / lev:.0f} ters hareket likidasyon demek; stop %{stop_pct:.1f}'te. Stop'u borsaya MUTLAKA gir.\n"
+           if lev > 1 or short else "")
         + ("Fiyat şu an bölgede. İşleme girersen aşağıdan bildir, takip edeyim."
            if in_zone else "Fiyat bölgeye gelince GİR mesajı atıp girip girmediğini soracağım.")
     )
