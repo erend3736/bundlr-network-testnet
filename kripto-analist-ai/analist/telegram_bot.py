@@ -6,6 +6,10 @@ Ortam değişkenleri:
                                 Boşsa bot yalnızca /start'a cevap verip kimliğinizi söyler.
     ANALIST_OTOMATIK_TARAMA     Otomatik fırsat taraması, "mod:saat" virgülle (varsayılan "orta:4").
                                 Örn. "kisa:1,orta:4,uzun:24". Boş = kapalı.
+    ANALIST_ANLIK_DAKIKA        Anlık fırsat taraması aralığı, dakika (varsayılan 15, 0 = kapalı).
+    ANALIST_ANLIK_MODLAR        Anlık taramanın modları (varsayılan "orta"; örn. "kisa,orta").
+    ANALIST_ANLIK_ESIK          Claude'a inceletmek için gereken en düşük kural puanı (varsayılan 6).
+    ANALIST_MAX_ANALIZ_GUN      Anlık/haber tetikli Claude analizlerinin günlük üst sınırı (varsayılan 12).
 
 Çalıştırma:  python -m analist.telegram_bot
 """
@@ -16,12 +20,13 @@ import logging
 import os
 import subprocess
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import agent, config, learning, library, market_overview, news, scanner, tracker
+from . import agent, config, learning, library, market_data, market_overview, news, scanner, tracker
 from .knowledge import KnowledgeBase
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
@@ -36,6 +41,12 @@ AUTO_SCANS = {
 }
 _scan_lock = asyncio.Lock()
 
+INSTANT_MINUTES = float(os.getenv("ANALIST_ANLIK_DAKIKA", "15"))
+INSTANT_MODES = [m.strip() for m in os.getenv("ANALIST_ANLIK_MODLAR", "orta").split(",") if m.strip() in scanner.MODES]
+INSTANT_THRESHOLD = float(os.getenv("ANALIST_ANLIK_ESIK", "6"))
+MAX_ANALYSES_DAY = int(os.getenv("ANALIST_MAX_ANALIZ_GUN", "12"))
+COOLDOWN_HOURS = 6  # aynı coini en fazla 6 saatte bir Claude'a inceletir
+
 UPDATE_URL = ("https://raw.githubusercontent.com/erend3736/bundlr-network-testnet/"
               "claude/quirky-planck-4hqcys/kripto-analist-ai/kur.sh")
 UPDATE_LOG = "/var/log/kripto-guncelle.log"
@@ -48,6 +59,8 @@ YARDIM = """Kripto Analist AI 🤖
 /firsat kisa — 1-5-15 dakikalık grafiklerde fırsat
 /firsat uzun — günlük grafiklerde fırsat
 /sinyaller — takipteki sinyaller ve durumları
+/giris 12 56.4 — 12 numaralı işleme 56.4'ten girdim (takibe al)
+/cikis 12 — 12 numaralı işlemden çıktım
 /iptal 12 — 12 numaralı sinyalin takibini bırak
 /analiz BTC — tek coin için tam analiz + rapor
 /analiz ETH FOMC'ye odaklan — ek talimatla analiz
@@ -63,9 +76,13 @@ YARDIM = """Kripto Analist AI 🤖
 /kimlik — Telegram kullanıcı kimliğiniz
 
 📚 Bir PDF/TXT kitap gönderin: okuyup ders çıkarır.
-🔔 Sinyalleri Binance'ten {saniye} saniyede bir izler: alım bölgesinde AL, hedefte SAT, stop'ta ZARARI KES mesajı atar.
-⏰ Otomatik tarama: {otomatik}
+⚡ Anlık fırsat: {anlik}. Güçlü bir LONG veya SHORT kurulumu çıkınca hemen yazar.
+🔔 Sinyalleri Binance'ten {saniye} saniyede bir izler. Fiyat giriş bölgesine gelince "GİR" yazıp
+   "Girdin mi?" diye sorar. ✅ Girdim derseniz pozisyonunuzu takip eder; hedefte "ŞİMDİ SAT/KAPAT",
+   stop'ta "ŞİMDİ STOP OL" mesajı atar.
+⏰ Otomatik tam tarama: {otomatik}
 📰 {kaynak} haber kaynağını {haber_dk} dakikada bir tarar; önemli bir gelişme olursa SON DAKİKA bildirimi atar.
+   Haberde bir coin geçerse o coini haber + grafikle birlikte inceler; o coinde pozisyonunuz varsa uyarır.
 
 Yatırım tavsiyesi değildir."""
 
@@ -73,6 +90,26 @@ Yatırım tavsiyesi değildir."""
 def _kb() -> KnowledgeBase:
     # SQLite bağlantısı iş parçacıkları arasında paylaşılamaz; her işte yenisi açılır.
     return KnowledgeBase()
+
+
+def _keyboard(buttons) -> InlineKeyboardMarkup | None:
+    if not buttons:
+        return None
+    return InlineKeyboardMarkup([[InlineKeyboardButton(t, callback_data=d) for t, d in buttons]])
+
+
+def entry_buttons(sid: int) -> list[tuple[str, str]]:
+    return [("✅ Girdim", f"g:{sid}"), ("❌ Girmedim", f"n:{sid}")]
+
+
+async def broadcast(bot, text: str, buttons=None, chat_ids=None) -> None:
+    for c in chat_ids or ALLOWED:
+        await bot.send_message(chat_id=c, text=text[:MAX_MSG], reply_markup=_keyboard(buttons),
+                               disable_web_page_preview=True)
+
+
+def _since(hours: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
 
 
 def _symbol(text: str) -> str:
@@ -115,7 +152,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _authorized(update):
         return await _deny(update)
     await update.message.reply_text(
-        YARDIM.format(saniye=config.TRACK_SECONDS, kaynak=len(config.NEWS_FEEDS), haber_dk=config.NEWS_MINUTES, otomatik=", ".join(f"{m} her {h:g} saatte" for m, h in AUTO_SCANS.items()) or "kapalı")
+        YARDIM.format(saniye=config.TRACK_SECONDS, kaynak=len(config.NEWS_FEEDS), haber_dk=config.NEWS_MINUTES, otomatik=", ".join(f"{m} her {h:g} saatte" for m, h in AUTO_SCANS.items()) or "kapalı",
+                     anlik=(f"{', '.join(INSTANT_MODES)} her {INSTANT_MINUTES:g} dakikada, günde en fazla {MAX_ANALYSES_DAY} inceleme"
+                            if INSTANT_MINUTES > 0 and INSTANT_MODES else "kapalı"))
     )
 
 
@@ -193,7 +232,7 @@ async def run_scan(bot, chat_ids, mode: str) -> None:
     for c in chat_ids:
         await bot.send_message(chat_id=c, text=f"🔍 {scanner.MODES[mode]['ad']} taraması\n\n{report}"[:MAX_MSG])
         for sig in sigs:
-            await bot.send_message(chat_id=c, text=agent.signal_text(sig))
+            await bot.send_message(chat_id=c, text=agent.signal_text(sig), reply_markup=_keyboard(entry_buttons(sig["id"])))
 
 
 @guarded
@@ -213,11 +252,14 @@ async def sinyaller(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await update.message.reply_text("Takipte sinyal yok. /firsat ile tarama yapın.")
     lines = []
     for s in sigs:
-        state = "⏳ alım bölgesi bekleniyor" if s["durum"] == "bekliyor" else (
-            "🟢 pozisyonda" + (" (hedef 1 alındı, stop girişte)" if s["tp1_vuruldu"] else ""))
+        state = "⏳ giriş bölgesi bekleniyor" if s["durum"] == "bekliyor" else (
+            "🟢 bölgede/aktif" + (" (hedef 1 alındı, stop girişte)" if s["tp1_vuruldu"] else ""))
+        you = {"girdi": f" · 👤 SEN GİRDİN ({tracker.fmt(s['kullanici_giris'])})" if s.get("kullanici_giris") else " · 👤 SEN GİRDİN",
+               "girmedi": " · girmedin"}.get(s.get("kullanici"), "")
+        side = "📉 SHORT" if s.get("yon") == "short" else "📈 LONG"
         lines.append(
-            f"#{s['id']} {s['sembol']} ({s['zaman_dilimi']}) — {state}\n"
-            f"  alım {tracker.fmt(s['giris_alt'])}-{tracker.fmt(s['giris_ust'])} · stop {tracker.fmt(s['stop_guncel'])}"
+            f"#{s['id']} {side} {s['sembol']} ({s['zaman_dilimi']}) — {state}{you}\n"
+            f"  giriş {tracker.fmt(s['giris_alt'])}-{tracker.fmt(s['giris_ust'])} · stop {tracker.fmt(s['stop_guncel'])}"
             f" · H1 {tracker.fmt(s['hedef1'])} · H2 {tracker.fmt(s['hedef2'])}")
     await update.message.reply_text("\n".join(lines)[:MAX_MSG])
 
@@ -233,6 +275,86 @@ async def iptal(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await update.message.reply_text("Bu numarada açık sinyal yok.")
     kb.update_signal(sid, durum="iptal", sonuc="kullanici_iptal", cikis_zamani=tracker.now_iso())
     await update.message.reply_text(f"#{sid} {s['sembol']} takipten çıkarıldı (istatistiğe sayılmaz).")
+
+
+def mark_entered(sid: int, price: float | None = None) -> str:
+    """Kullanıcı 'girdim' dedi: pozisyonu kişisel takibe al."""
+    kb = _kb()
+    s = kb.signal(sid)
+    if not s or s["durum"] not in ("bekliyor", "aktif"):
+        return f"#{sid} artık açık değil (kapanmış ya da iptal)."
+    live = market_data.last_price(s["sembol"])
+    price = price or live
+    upd = {"kullanici": "girdi", "kullanici_giris": price}
+    if s["durum"] == "bekliyor":  # bölgeye gelmeden girdiyse onun fiyatından başlat
+        upd |= {"durum": "aktif", "giris_fiyati": price, "giris_zamani": tracker.now_iso()}
+    kb.update_signal(sid, **upd)
+    short = s.get("yon") == "short"
+    warn = ""
+    if (short and live >= s["stop_guncel"]) or (not short and live <= s["stop_guncel"]):
+        warn = "\n⚠️ Fiyat şu an stop seviyesinin ötesinde! Pozisyonu hemen kapatmanı öneririm."
+    return (f"✅ Tamam, #{sid} {s['sembol']} {'SHORT' if short else 'LONG'} pozisyonun takipte.\n"
+            f"Giriş: {tracker.fmt(price)} · 🛑 Stop: {tracker.fmt(s['stop_guncel'])} · "
+            f"🎯 {tracker.fmt(s['hedef1'])} / {tracker.fmt(s['hedef2'])}\n"
+            f"Zamanı gelince 'ŞİMDİ SAT/KAPAT' veya 'ŞİMDİ STOP OL' yazacağım. "
+            f"Giriş fiyatın farklıysa: /giris {sid} fiyat{warn}")
+
+
+def mark_exited(sid: int) -> str:
+    kb = _kb()
+    s = kb.signal(sid)
+    if not s or s["durum"] not in ("bekliyor", "aktif"):
+        return f"#{sid} zaten kapalı."
+    price = market_data.last_price(s["sembol"])
+    upd = tracker.manual_close(s, price)
+    kb.update_signal(sid, **upd)
+    entry = s.get("kullanici_giris") or s.get("giris_fiyati")
+    pnl = ""
+    if entry:
+        pct = (price / entry - 1) * 100 * (-1 if s.get("yon") == "short" else 1)
+        pnl = f" · sonuç {pct:+.2f}%"
+    return f"🚪 #{sid} {s['sembol']} kapatıldı ({tracker.fmt(price)}){pnl}. Takipten çıkardım."
+
+
+@guarded
+async def giris(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    a = [x.lstrip("#").replace(",", ".") for x in context.args]
+    if not a or not a[0].isdigit():
+        return await update.message.reply_text("Kullanım: /giris 12  veya  /giris 12 56.43 (giriş fiyatın)")
+    price = float(a[1]) if len(a) > 1 else None
+    await update.message.reply_text(await asyncio.to_thread(mark_entered, int(a[0]), price))
+
+
+@guarded
+async def cikis(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args or not context.args[0].lstrip("#").isdigit():
+        return await update.message.reply_text("Kullanım: /cikis 12")
+    await update.message.reply_text(await asyncio.to_thread(mark_exited, int(context.args[0].lstrip("#"))))
+
+
+async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    if not update.effective_user or update.effective_user.id not in ALLOWED:
+        return await q.answer("Yetkiniz yok.")
+    await q.answer()
+    try:
+        action, sid = q.data.split(":")
+        sid = int(sid)
+        if action == "g":
+            text = await asyncio.to_thread(mark_entered, sid)
+        elif action == "n":
+            kb = _kb()
+            kb.update_signal(sid, kullanici="girmedi")
+            text = f"👍 #{sid} girmedin. Sessizce izleyip sadece sonucu (öğrenmek için) bildireceğim."
+        elif action == "c":
+            text = await asyncio.to_thread(mark_exited, sid)
+        else:
+            return
+        await q.edit_message_reply_markup(reply_markup=None)
+    except Exception as exc:
+        log.exception("buton hatası")
+        text = f"⚠️ Hata: {exc}"
+    await q.message.reply_text(text)
 
 
 @guarded
@@ -283,11 +405,103 @@ async def news_job(context: ContextTypes.DEFAULT_TYPE):
     if not _news_initialized:  # ilk turda biriken eski haberlerle bildirim yağdırma
         _news_initialized = True
         return
-    for it in news.breaking(new):
-        for c in ALLOWED:
-            await context.bot.send_message(
-                chat_id=c, text=f"🚨 SON DAKİKA [{it['kaynak']}]\n{it['baslik']}\n{it['url']}",
-                disable_web_page_preview=True)
+    hot = news.breaking(new)
+    for it in hot:
+        await broadcast(context.bot, f"🚨 SON DAKİKA [{it['kaynak']}]\n{it['baslik']}\n{it['url']}")
+    if hot:
+        try:
+            await news_reaction(context.bot, hot)
+        except Exception:
+            log.exception("haber tepkisi hatası")
+
+
+_bases: tuple[float, set[str]] = (0.0, set())
+
+
+def _tradable_bases() -> set[str]:
+    global _bases
+    if time.time() - _bases[0] > 6 * 3600 or not _bases[1]:
+        _bases = (time.time(), {s.split("/")[0] for s in scanner.universe(limit=400)})
+    return _bases[1]
+
+
+def _budget_left(kb: KnowledgeBase) -> int:
+    return MAX_ANALYSES_DAY - kb.analyses_since(_since(24))
+
+
+async def news_reaction(bot, items: list[dict]) -> None:
+    """Son dakikada geçen coinler: pozisyon varsa uyar ve yeniden değerlendir; yoksa fırsat olarak incele."""
+    bases = await asyncio.to_thread(_tradable_bases)
+    kb = _kb()
+    open_by_sym = {s["sembol"]: s for s in kb.open_signals()}
+    mode = INSTANT_MODES[0] if INSTANT_MODES else "orta"
+    todo: list[tuple[str, str, str]] = []  # (sembol, başlık, not)
+    for it in items:
+        for base in sorted(news.coins_in(it["baslik"], bases)):
+            sym = f"{base}/USDT"
+            s = open_by_sym.get(sym)
+            if s and s.get("kullanici") == "girdi":
+                await broadcast(bot, f"⚠️ POZİSYONUN HAKKINDA HABER — #{s['id']} {sym} "
+                                     f"({'SHORT' if s.get('yon') == 'short' else 'LONG'})\n{it['baslik']}\n"
+                                     "Haberi grafikle birlikte inceliyorum, birazdan ne yapman gerektiğini yazacağım.")
+                todo.append((sym, it["baslik"],
+                             f"Kullanıcının {sym} için açık {s.get('yon', 'long').upper()} pozisyonu var (#{s['id']}, giriş "
+                             f"{s.get('kullanici_giris')}, stop {s['stop_guncel']}). Yeni sinyal verme. Haberin pozisyona etkisini "
+                             "değerlendir ve raporun İLK satırına açıkça 'KARAR: ŞİMDİ KAPAT' ya da 'KARAR: POZİSYONU KORU' yaz."))
+            elif not s and kb.analyses_since(_since(COOLDOWN_HOURS), sym) == 0:
+                todo.append((sym, it["baslik"], f"Tetikleyen haber: {it['baslik']} ({it['url']})"))
+    seen = set()
+    for sym, title, note in todo[:3]:
+        if sym in seen or _budget_left(kb) <= 0:
+            continue
+        seen.add(sym)
+        await analyze_candidates(bot, mode, sym_list=[sym], tetik="haber", not_=note)
+
+
+async def analyze_candidates(bot, mode: str, cands: list[dict] | None = None, sym_list: list[str] | None = None,
+                             tetik: str = "anlik", not_: str = "") -> None:
+    """Belirli adayları Claude'a incelet; çıkan sinyalleri butonlarla gönder."""
+    if _scan_lock.locked():
+        return
+    async with _scan_lock:
+        def work():
+            cs = cands or scanner.scan(mode, symbols=sym_list, top=2, min_score=-99)
+            if not cs:
+                return None, []
+            return agent.find_opportunities(_kb(), mode, candidates=cs, tetik=tetik, not_=not_)
+        report, sigs = await asyncio.to_thread(work)
+    if report is None:
+        return
+    head = "⚡ ANLIK FIRSAT İNCELEMESİ" if tetik == "anlik" else "📰 HABER + ANALİZ"
+    if sigs or tetik == "haber":
+        await broadcast(bot, f"{head}\n\n{report}")
+    for sig in sigs:
+        await broadcast(bot, agent.signal_text(sig), entry_buttons(sig["id"]))
+
+
+async def instant_job(context: ContextTypes.DEFAULT_TYPE):
+    """Sık ve ucuz kural taraması; yalnız çok güçlü adayları (günlük sınır dahilinde) Claude'a gönderir."""
+    if _scan_lock.locked():
+        return
+    try:
+        for mode in INSTANT_MODES:
+            cands = await asyncio.to_thread(lambda: scanner.scan(mode, top=6, min_score=INSTANT_THRESHOLD))
+            kb = _kb()
+            open_syms = {s["sembol"] for s in kb.open_signals()}
+            fresh, seen = [], set()
+            for c in cands:
+                if c["sembol"] in open_syms or c["sembol"] in seen:
+                    continue
+                if kb.analyses_since(_since(COOLDOWN_HOURS), c["sembol"]):
+                    continue
+                seen.add(c["sembol"])
+                fresh.append(c)
+            fresh = fresh[:min(2, max(0, _budget_left(kb)))]
+            if fresh:
+                log.info("anlık adaylar: %s", [(c["sembol"], c["yon"], c["puan"]) for c in fresh])
+                await analyze_candidates(context.bot, mode, cands=fresh, tetik="anlik")
+    except Exception:
+        log.exception("anlık tarama hatası")
 
 
 def _version() -> str:
@@ -348,8 +562,7 @@ async def track_job(context: ContextTypes.DEFAULT_TYPE):
         log.exception("takip hatası")
         return
     for m in msgs:
-        for c in ALLOWED:
-            await context.bot.send_message(chat_id=c, text=m)
+        await broadcast(context.bot, m["text"], m["buttons"])
 
 
 async def learn_job(context: ContextTypes.DEFAULT_TYPE):
@@ -407,6 +620,9 @@ def main() -> None:
     app.add_handler(CommandHandler("piyasa", piyasa, block=False))
     app.add_handler(CommandHandler("kaynaklar", kaynaklar, block=False))
     app.add_handler(CommandHandler("iptal", iptal))
+    app.add_handler(CommandHandler("giris", giris, block=False))
+    app.add_handler(CommandHandler("cikis", cikis, block=False))
+    app.add_handler(CallbackQueryHandler(on_button, block=False))
     app.add_handler(CommandHandler("haberler", haberler, block=False))
     app.add_handler(CommandHandler("ogren", ogren, block=False))
     app.add_handler(CommandHandler(["kurallar", "playbook"], kurallar))
@@ -417,6 +633,8 @@ def main() -> None:
         jq.run_repeating(track_job, interval=config.TRACK_SECONDS, first=10)  # sinyal takibi
         jq.run_repeating(news_job, interval=config.NEWS_MINUTES * 60, first=30)  # haber + son dakika
         jq.run_repeating(learn_job, interval=3 * 3600, first=300)   # kitap + öğrenme
+        if INSTANT_MINUTES > 0 and INSTANT_MODES:
+            jq.run_repeating(instant_job, interval=INSTANT_MINUTES * 60, first=180, name="anlik")
         for i, (mode, hours) in enumerate(AUTO_SCANS.items()):
             jq.run_repeating(scan_job, interval=hours * 3600, first=600 + 300 * i, data=mode, name=f"tarama-{mode}")
     log.info("Bot çalışıyor.")

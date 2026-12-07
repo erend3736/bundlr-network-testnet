@@ -85,7 +85,12 @@ gelişme döngüsü bir sonraki analizin davranışını doğrudan değiştirir.
    48 saatlik fiyat hareketiyle karşılaştırıp ders çıkarır. Playbook, mod bazında kazanma oranı ve
    ortalama R'ye göre güncellenir: zarar eden modda kurallar sıkılaşır veya o modda sinyal verilmez.
 
-Sinyaller yalnız spot alım (long) içindir. Hiçbir sistem hatasız değildir; amaç küçük zarar, büyük kâr
+Sinyaller LONG (spot alım) ya da SHORT (vadeli açığa satış) olabilir. SHORT takibi fiyatları ters
+çevirip (p → -p) aynı LONG kurallarıyla yapılır. Anlık tarama (15 dk) kural puanı ≥ 6 olan adayları,
+haber tarayıcı ise son dakika başlığında geçen coinleri Claude'a inceletir (coin başına 6 saatte bir,
+günde en fazla 12 inceleme). Kullanıcı "Girdim" butonuyla pozisyonunu bildirir; ondan sonra mesajlar
+kişisel ve acil olur ("ŞİMDİ STOP OL"). "Girmedim" denen sinyaller sessizce izlenir, yalnız sonuç
+(öğrenme için) bildirilir. Hiçbir sistem hatasız değildir; amaç küçük zarar, büyük kâr
 (pozitif ortalama R) ve zamanla iyileşen isabettir.
 
 ### 2.3 Kitap okuma (library.py)

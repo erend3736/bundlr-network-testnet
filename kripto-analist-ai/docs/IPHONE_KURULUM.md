@@ -49,6 +49,17 @@ Artık bot yalnızca size cevap verir (başkaları API kredinizi harcayamaz).
 | `/firsat uzun` | Günlük grafiklerde fırsat |
 | `/sinyaller` | Takipteki sinyaller |
 | `/iptal 12` | 12 numaralı sinyali takipten çıkar |
+| `/giris 12 56.4` | 12 numaralı işleme 56.4'ten girdim (buton yerine) |
+| `/cikis 12` | 12 numaralı işlemden çıktım |
+
+### Anlık fırsat ve pozisyon takibi nasıl çalışır?
+
+1. Bot her 15 dakikada bir bütün piyasayı tarar. Çok güçlü bir **LONG** (yükseliş) ya da **SHORT** (düşüş) kurulumu görürse Claude'a haberlerle birlikte inceletir ve size **⚡ fırsat** mesajı atar.
+2. Fiyat giriş bölgesine gelince "🟢 LONG GİR" ya da "🔴 SHORT GİR" yazar ve **✅ Girdim / ❌ Girmedim** butonlarını gösterir.
+3. **Girdim**e basarsanız pozisyonunuz takibe alınır. Hedef 1'de "ŞİMDİ YARISINI SAT/KAPAT", hedef 2'de "ŞİMDİ SAT/KAPAT", stop'ta "🛑 ŞİMDİ STOP OL" mesajı gelir. Erken çıkarsanız **🚪 Çıktım** butonuna ya da `/cikis 12`ye basın.
+4. Son dakika haberinde pozisyonunuzun olduğu coin geçerse hemen uyarır ve haberi grafikle birlikte değerlendirip "KAPAT" ya da "KORU" der.
+
+⚠️ Short, vadeli (futures) işlemdir. Kaldıraç kullanacaksanız düşük tutun (en fazla 2-3x) ve stop emrini mutlaka borsaya da girin. Bot emir göndermez, siz işlem yaparsınız. Günde en fazla 12 anlık inceleme yapılır (Claude kredisini korumak için); `ANALIST_MAX_ANALIZ_GUN` ile değiştirilebilir.
 | `/analiz BTC` | Tek coin için tam analiz; rapor mesaj + dosya olarak gelir |
 | `/analiz ETH FOMC'ye odaklan` | Ek talimatlı analiz |
 | `/haberler` veya `/haberler ETF` | Son haberler (28 global, makro ve Türkçe kaynak) |

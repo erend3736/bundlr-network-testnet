@@ -72,11 +72,11 @@ def main() -> None:
     elif args.cmd == "takip":
         while True:
             for msg in tracker.check(kb):
-                print(msg)
+                print(msg["text"])
             time.sleep(config.TRACK_SECONDS)
     elif args.cmd == "sinyaller":
         for sig in kb.open_signals():
-            print(f"#{sig['id']} {sig['sembol']} {sig['durum']} alım {sig['giris_alt']}-{sig['giris_ust']} "
+            print(f"#{sig['id']} {sig.get('yon', 'long').upper()} {sig['sembol']} {sig['durum']} giriş {sig['giris_alt']}-{sig['giris_ust']} "
                   f"stop {sig['stop_guncel']} H1 {sig['hedef1']} H2 {sig['hedef2']}")
         print(json.dumps(kb.signal_stats(), ensure_ascii=False, indent=2))
     elif args.cmd == "ogren":

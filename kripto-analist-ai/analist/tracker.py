@@ -1,14 +1,18 @@
 """Sinyal takipçisi: açık sinyallerin Binance fiyatını birkaç saniyede bir kontrol eder ve olay üretir.
 
-Yaşam döngüsü (yalnız spot alım / long):
-    bekliyor --fiyat alım bölgesine girdi--> aktif            "🟢 AL"
-    aktif    --hedef1-->  stop girişe çekilir                  "💰 HEDEF 1: kârın yarısını al"
-    aktif    --hedef2-->  kapandi (hedef2)                     "🎯 SAT: hedef 2"
-    aktif    --stop-->    kapandi (stop / tp1_basabas)         "🔴 SAT: stop"
-    aktif    --süre doldu--> kapandi (sure_doldu)              "⌛ süre doldu, piyasadan kapat"
-    bekliyor --süre doldu--> iptal (girilmedi)                 "⚪ iptal"
+Hem LONG (alım) hem SHORT (açığa satış) desteklenir. SHORT sinyaller fiyatlar ters çevrilerek
+(p -> -p) aynı LONG mantığıyla işlenir; böylece iki yön için tek ve test edilmiş bir kural seti olur.
 
-R katsayısı: TP1'de pozisyonun yarısı, kalan yarı çıkışta kapatılmış varsayılır.
+Yaşam döngüsü:
+    bekliyor --fiyat giriş bölgesine girdi--> aktif           "🟢 LONG GİR / 🔴 SHORT GİR — girdin mi?"
+    aktif    --hedef1-->  stop girişe çekilir                  "💰 yarısını kapat"
+    aktif    --hedef2-->  kapandi (hedef2)                     "🎯 şimdi kapat"
+    aktif    --stop-->    kapandi (stop / tp1_basabas)         "🛑 şimdi stop ol"
+    aktif    --süre doldu--> kapandi (sure_doldu)              "⌛ şimdi kapat"
+    bekliyor --süre doldu--> iptal (girilmedi)
+
+Kullanıcı "girmedim" dediyse ara mesajlar gönderilmez, yalnız sonuç (öğrenme için) kısa not olarak gelir.
+R katsayısı: hedef 1'de pozisyonun yarısı, kalan yarı çıkışta kapatılmış varsayılır.
 """
 from __future__ import annotations
 
@@ -17,12 +21,26 @@ from datetime import datetime, timezone
 from . import config, market_data
 from .knowledge import KnowledgeBase, now_iso
 
+MIRRORED_PRICE_KEYS = ("giris_fiyati", "cikis_fiyati", "stop_guncel", "stop", "hedef1", "hedef2", "kullanici_giris")
+
 
 def fmt(x: float) -> str:
-    return f"{x:,.8f}".rstrip("0").rstrip(".") if x < 1 else f"{x:,.4f}".rstrip("0").rstrip(".")
+    x = float(x)
+    return f"{x:,.8f}".rstrip("0").rstrip(".") if abs(x) < 1 else f"{x:,.4f}".rstrip("0").rstrip(".")
+
+
+def _mirror(s: dict) -> dict:
+    """SHORT sinyali LONG'a çevir (fiyatları negatif yap, bölge sınırlarını yer değiştir)."""
+    m = dict(s)
+    for k in MIRRORED_PRICE_KEYS:
+        if m.get(k) is not None:
+            m[k] = -m[k]
+    m["giris_alt"], m["giris_ust"] = -s["giris_ust"], -s["giris_alt"]
+    return m
 
 
 def r_multiple(s: dict, exit_price: float) -> float:
+    """LONG koordinatlarında R hesabı (SHORT için çağırmadan önce _mirror uygulanmış olmalı)."""
     entry, risk = s["giris_fiyati"], s["giris_fiyati"] - s["stop"]
     if risk <= 0:
         return 0.0
@@ -31,12 +49,12 @@ def r_multiple(s: dict, exit_price: float) -> float:
     return round((exit_price - entry) / risk, 2)
 
 
-def step(s: dict, high: float, low: float, last: float, now: datetime) -> list[tuple[str, dict]]:
-    """Tek sinyal için bir fiyat adımı işler. (olay_turu, güncellenecek alanlar) listesi döndürür.
+def _close(kind: str, sonuc: str, s: dict, exit_p: float) -> tuple[str, dict]:
+    return kind, {"durum": "kapandi", "sonuc": sonuc, "cikis_fiyati": exit_p,
+                  "cikis_zamani": now_iso(), "r_katsayi": r_multiple(s, exit_p)}
 
-    high/low: son kontrolden beri görülen en yüksek/en düşük fiyat (fitilleri kaçırmamak için).
-    Aynı adımda hem stop hem hedef görülürse temkinli davranılır: stop sayılır.
-    """
+
+def _step_long(s: dict, high: float, low: float, last: float, now: datetime) -> list[tuple[str, dict]]:
     events: list[tuple[str, dict]] = []
     expired = now >= datetime.fromisoformat(s["bitis"])
 
@@ -46,65 +64,117 @@ def step(s: dict, high: float, low: float, last: float, now: datetime) -> list[t
             upd = {"durum": "aktif", "giris_fiyati": fill, "giris_zamani": now_iso()}
             events.append(("al", upd))
             s = s | upd
-            # Aynı adımda girişten sonra ne olduğunu bilemeyiz: temkinli olarak yalnız stop'u kontrol et,
-            # hedefleri bir sonraki adıma bırak.
+            # Aynı adımda girişten sonra ne olduğunu bilemeyiz: temkinli olarak yalnız stop'u kontrol et.
             if low <= s["stop"]:
-                events.append(("stop", {"durum": "kapandi", "sonuc": "stop", "cikis_fiyati": s["stop"],
-                                        "cikis_zamani": now_iso(), "r_katsayi": r_multiple(s, s["stop"])}))
+                events.append(_close("stop", "stop", s, s["stop"]))
             return events
-        elif expired:
+        if expired:
             return [("iptal", {"durum": "iptal", "sonuc": "girilmedi", "cikis_zamani": now_iso()})]
-        else:
-            return events
+        return events
 
     if s["durum"] == "aktif":
         if low <= s["stop_guncel"]:
-            exit_p = s["stop_guncel"]
-            sonuc = "tp1_basabas" if s["tp1_vuruldu"] else "stop"
-            events.append(("stop", {"durum": "kapandi", "sonuc": sonuc, "cikis_fiyati": exit_p,
-                                    "cikis_zamani": now_iso(), "r_katsayi": r_multiple(s, exit_p)}))
+            events.append(_close("stop", "tp1_basabas" if s["tp1_vuruldu"] else "stop", s, s["stop_guncel"]))
             return events
         if not s["tp1_vuruldu"] and high >= s["hedef1"]:
             upd = {"tp1_vuruldu": 1, "stop_guncel": s["giris_fiyati"]}
             events.append(("tp1", upd))
             s = s | upd
         if s["tp1_vuruldu"] and high >= s["hedef2"]:
-            events.append(("tp2", {"durum": "kapandi", "sonuc": "hedef2", "cikis_fiyati": s["hedef2"],
-                                   "cikis_zamani": now_iso(), "r_katsayi": r_multiple(s, s["hedef2"])}))
+            events.append(_close("tp2", "hedef2", s, s["hedef2"]))
             return events
         if expired:
-            events.append(("sure", {"durum": "kapandi", "sonuc": "sure_doldu", "cikis_fiyati": last,
-                                    "cikis_zamani": now_iso(), "r_katsayi": r_multiple(s, last)}))
+            events.append(_close("sure", "sure_doldu", s, last))
     return events
 
 
-def message(kind: str, s: dict, upd: dict) -> str:
-    sym, sid = s["sembol"], s["id"]
+def step(s: dict, high: float, low: float, last: float, now: datetime) -> list[tuple[str, dict]]:
+    """Tek sinyal için bir fiyat adımı. (olay_türü, güncellenecek alanlar) listesi döndürür.
+
+    high/low: son kontrolden beri görülen en yüksek/en düşük fiyat. Aynı adımda hem stop hem hedef
+    görülürse temkinli davranılır: stop sayılır.
+    """
+    if s.get("yon", "long") != "short":
+        return _step_long(s, high, low, last, now)
+    events = _step_long(_mirror(s), -low, -high, -last, now)
+    out = []
+    for kind, upd in events:
+        upd = {k: (-v if k in MIRRORED_PRICE_KEYS and v is not None else v) for k, v in upd.items()}
+        out.append((kind, upd))
+    return out
+
+
+def manual_close(s: dict, price: float) -> dict:
+    """Kullanıcı 'çıktım' dediğinde sinyali o anki fiyattan kapat."""
+    m = _mirror(s) if s.get("yon") == "short" else s
+    p = -price if s.get("yon") == "short" else price
+    if m["durum"] != "aktif" or m.get("giris_fiyati") is None:
+        return {"durum": "iptal", "sonuc": "kullanici_iptal", "cikis_zamani": now_iso()}
+    return {"durum": "kapandi", "sonuc": "kullanici_kapatti", "cikis_fiyati": price,
+            "kullanici_cikis": price, "cikis_zamani": now_iso(), "r_katsayi": r_multiple(m, p)}
+
+
+def _pnl_pct(s: dict, exit_price: float) -> str:
+    entry = s.get("kullanici_giris") or s.get("giris_fiyati")
+    if not entry:
+        return ""
+    pct = (exit_price / entry - 1) * 100 * (-1 if s.get("yon") == "short" else 1)
+    return f" ({pct:+.2f}% senin girişine göre)" if s.get("kullanici") == "girdi" else f" ({pct:+.2f}%)"
+
+
+def message(kind: str, s: dict, upd: dict) -> tuple[str, list[tuple[str, str]] | None] | None:
+    """Olay için (metin, butonlar) döndürür; gönderilmeyecekse None."""
+    sym, sid, yon = s["sembol"], s["id"], s.get("yon", "long")
+    user = s.get("kullanici")
+    is_short = yon == "short"
+    side = "SHORT" if is_short else "LONG"
+    close_word = "KAPAT (geri al)" if is_short else "SAT"
+
+    if user == "girmedi":  # ara mesaj yok; yalnız sonuç notu
+        if kind in ("tp2", "stop", "sure"):
+            return f"ℹ️ #{sid} {sym} ({side}, girmediğin sinyal) sonucu: {upd['r_katsayi']:+}R", None
+        return None
+
     if kind == "al":
-        return (f"🟢 AL — #{sid} {sym}\nFiyat alım bölgesinde: {fmt(upd['giris_fiyati'])}\n"
-                f"Stop: {fmt(s['stop'])} · Hedef 1: {fmt(s['hedef1'])} · Hedef 2: {fmt(s['hedef2'])}")
+        if user == "girdi":
+            return f"📍 #{sid} {sym}: fiyat giriş bölgesine geldi ({fmt(upd['giris_fiyati'])}). Pozisyonun takipte.", None
+        head = "🔴 SHORT GİR" if is_short else "🟢 LONG GİR (AL)"
+        return (
+            f"{head} — #{sid} {sym}\n"
+            f"Fiyat giriş bölgesinde: {fmt(upd['giris_fiyati'])}\n"
+            f"🛑 Stop: {fmt(s['stop'])} · 🎯 Hedef 1: {fmt(s['hedef1'])} · Hedef 2: {fmt(s['hedef2'])}\n"
+            + ("Short = vadeli (futures) işlem. Kaldıraç kullanacaksan düşük tut (en fazla 2-3x) ve stop'u borsaya da gir.\n" if is_short else "Stop emrini borsaya da girmeni öneririm.\n")
+            + "\nİşleme girdin mi?",
+            [("✅ Girdim", f"g:{sid}"), ("❌ Girmedim", f"n:{sid}")],
+        )
     if kind == "tp1":
-        return (f"💰 HEDEF 1 — #{sid} {sym} {fmt(s['hedef1'])}\n"
-                f"Önerilen: pozisyonun yarısını SAT, stop'u girişe ({fmt(upd['stop_guncel'])}) çek. "
-                f"Kalan yarı için hedef 2: {fmt(s['hedef2'])}")
+        txt = (f"💰 HEDEF 1 — #{sid} {sym} {fmt(s['hedef1'])}\n"
+               f"{'👉 ŞİMDİ' if user == 'girdi' else 'Önerilen:'} pozisyonun YARISINI {close_word}, "
+               f"stop'u girişe ({fmt(upd['stop_guncel'])}) çek. Kalan yarı için hedef 2: {fmt(s['hedef2'])}"
+               + _pnl_pct(s, s["hedef1"]))
+        return txt, ([("🚪 Tamamen çıktım", f"c:{sid}")] if user == "girdi" else None)
     if kind == "tp2":
-        return f"🎯 SAT — #{sid} {sym} hedef 2'ye ulaştı: {fmt(s['hedef2'])}  (sonuç: {upd['r_katsayi']:+}R)"
+        return (f"🎯 ŞİMDİ {close_word} — #{sid} {sym} hedef 2'ye ulaştı: {fmt(s['hedef2'])}"
+                f"{_pnl_pct(s, s['hedef2'])} · sonuç {upd['r_katsayi']:+}R"), None
     if kind == "stop":
         if upd["sonuc"] == "tp1_basabas":
-            return f"🟡 SAT — #{sid} {sym} girişe geri döndü ({fmt(upd['cikis_fiyati'])}), kalan pozisyon başa baş kapandı. Sonuç: {upd['r_katsayi']:+}R"
-        return f"🔴 ZARARI KES / SAT — #{sid} {sym} stop seviyesi {fmt(upd['cikis_fiyati'])}. Sonuç: {upd['r_katsayi']:+}R"
+            return (f"🟡 ŞİMDİ {close_word} — #{sid} {sym} girişe geri döndü ({fmt(upd['cikis_fiyati'])}). "
+                    f"Kalan yarıyı başa baş kapat. Sonuç: {upd['r_katsayi']:+}R"), None
+        return (f"🛑 ŞİMDİ STOP OL — #{sid} {sym} stop seviyesi {fmt(upd['cikis_fiyati'])}. "
+                f"Pozisyonu kapat, zararı küçük tut{_pnl_pct(s, upd['cikis_fiyati'])}. Sonuç: {upd['r_katsayi']:+}R"), None
     if kind == "sure":
-        return f"⌛ #{sid} {sym} süresi doldu, piyasadan kapatılması önerilir: {fmt(upd['cikis_fiyati'])} (sonuç: {upd['r_katsayi']:+}R)"
+        return (f"⌛ #{sid} {sym} süresi doldu — ŞİMDİ {close_word}: {fmt(upd['cikis_fiyati'])}"
+                f"{_pnl_pct(s, upd['cikis_fiyati'])} (sonuç {upd['r_katsayi']:+}R)"), None
     if kind == "iptal":
-        return f"⚪ #{sid} {sym} fiyat alım bölgesine gelmedi, sinyal iptal."
-    return f"#{sid} {sym}: {kind}"
+        return f"⚪ #{sid} {sym} fiyat giriş bölgesine gelmedi, sinyal iptal.", None
+    return f"#{sid} {sym}: {kind}", None
 
 
 _last_check: dict[int, datetime] = {}
 
 
-def check(kb: KnowledgeBase) -> list[str]:
-    """Tüm açık sinyalleri bir kez kontrol eder, Telegram'a gidecek mesajları döndürür."""
+def check(kb: KnowledgeBase) -> list[dict]:
+    """Tüm açık sinyalleri bir kez kontrol eder. Gönderilecek mesajlar: [{"text", "buttons"}]."""
     sigs = kb.open_signals()
     if not sigs:
         return []
@@ -130,6 +200,8 @@ def check(kb: KnowledgeBase) -> list[str]:
         _last_check[s["id"]] = now
         for kind, upd in step(s, high, low, float(last), now):
             kb.update_signal(s["id"], **upd)
-            out.append(message(kind, s, upd))
+            msg = message(kind, s, upd)
+            if msg:
+                out.append({"text": msg[0], "buttons": msg[1], "sid": s["id"]})
             s = s | upd
     return out

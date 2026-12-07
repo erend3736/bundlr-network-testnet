@@ -73,3 +73,65 @@ def test_score_prefers_aligned_uptrend():
     good, _ = score(snap(110, 108, 105, 100, 48, 44, 0.1, -0.1), snap(110, 0, 100, 90, 60, 58, 1, 1))
     bad, _ = score(snap(90, 92, 95, 100, 80, 78, -0.1, 0.1), snap(90, 0, 100, 110, 40, 42, -1, -1))
     assert good >= 3 > bad
+
+
+def short_sig(**kw):
+    return sig(yon="short", giris_alt=100.0, giris_ust=102.0, stop=106.0, stop_guncel=106.0,
+               hedef1=94.0, hedef2=86.0) | kw
+
+
+def test_short_full_win():
+    kinds, s = run(short_sig(), (99, 97, 98), (101, 99.5, 100.5), (101, 93, 93.5), (94, 85, 86))
+    assert kinds == ["al", "tp1", "tp2"]
+    assert s["giris_fiyati"] == 100.5 and s["stop_guncel"] == 100.5
+    assert s["cikis_fiyati"] == 86 and s["r_katsayi"] == 1.91
+
+
+def test_short_stop_loss():
+    kinds, s = run(short_sig(), (101, 100.5, 101), (107, 102, 106.5))
+    assert kinds == ["al", "stop"] and s["cikis_fiyati"] == 106 and s["r_katsayi"] == -1.0
+
+
+def test_short_breakeven_after_tp1():
+    kinds, s = run(short_sig(), (101, 100.5, 101), (98, 93.5, 94), (101.5, 96, 101))
+    assert kinds == ["al", "tp1", "stop"] and s["sonuc"] == "tp1_basabas" and s["r_katsayi"] > 0
+
+
+def test_short_manual_close_and_messages():
+    s = short_sig(durum="aktif", giris_fiyati=101.0, kullanici="girdi", kullanici_giris=101.0)
+    upd = tracker.manual_close(s, 98.0)
+    assert upd["sonuc"] == "kullanici_kapatti" and upd["r_katsayi"] > 0
+    text, buttons = tracker.message("stop", s, {"sonuc": "stop", "cikis_fiyati": 106.0, "r_katsayi": -1.0})
+    assert "ŞİMDİ STOP OL" in text and "-4.95%" in text
+    text, buttons = tracker.message("al", short_sig(), {"giris_fiyati": 101.0})
+    assert "SHORT GİR" in text and buttons[0][1] == "g:1"
+    assert tracker.message("tp1", short_sig(kullanici="girmedi"), {"stop_guncel": 101.0}) is None
+
+
+def test_short_score_mirrors_long():
+    from analist.scanner import score_short
+    ana = {"fiyat": 90, "ema": {"20": 95, "50": 100, "200": 110}, "macd": {"histogram": -0.1, "histogram_onceki": 0.2},
+           "rsi14": 50, "rsi14_onceki": 55, "bollinger": {"genislik_yuzdelik": 50}, "hacim_orani": 2.0,
+           "atr_%": 2.0, "seviyeler": {"direncler": [95], "destekler": [80]}}
+    ust = {"fiyat": 90, "ema": {"50": 100}}
+    pts, why = score_short(ana, ust)
+    assert pts >= 8 and "MACD aşağı kesişim" in why
+    assert score(ana, ust)[0] < 0
+
+
+def test_coins_in_headline():
+    from analist.news import coins_in
+    bases = {"BTC", "SOL", "PEPE", "ETH", "ONE"}
+    assert coins_in("Solana ETF approved; PEPE jumps while BTC dips", bases) == {"SOL", "PEPE", "BTC"}
+    assert coins_in("ONE thing the SEC said", bases) == set()
+
+
+def test_migration_adds_columns(tmp_path):
+    import sqlite3
+    db = tmp_path / "old.db"
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE sinyaller (id INTEGER PRIMARY KEY, sembol TEXT)")
+    c.commit(); c.close()
+    kb = KnowledgeBase(db)
+    cols = {r[1] for r in kb.db.execute("PRAGMA table_info(sinyaller)")}
+    assert {"yon", "kullanici", "kullanici_giris", "kullanici_cikis"} <= cols

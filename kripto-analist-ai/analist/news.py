@@ -96,3 +96,33 @@ def breaking(new_items: list[dict], threshold: float | None = None) -> list[dict
             seen.add(key)
             out.append(it)
     return out[:5]
+
+
+# Başlıkta geçen coinleri bulmak için: isim -> sembol tabanı
+COIN_NAMES = {
+    "bitcoin": "BTC", "btc": "BTC", "ethereum": "ETH", "ether": "ETH", "solana": "SOL", "ripple": "XRP",
+    "xrp": "XRP", "cardano": "ADA", "dogecoin": "DOGE", "doge": "DOGE", "binance coin": "BNB", "bnb": "BNB",
+    "avalanche": "AVAX", "polkadot": "DOT", "chainlink": "LINK", "polygon": "POL", "litecoin": "LTC",
+    "tron": "TRX", "toncoin": "TON", "shiba": "SHIB", "pepe": "PEPE", "sui": "SUI", "aptos": "APT",
+    "arbitrum": "ARB", "optimism": "OP", "near protocol": "NEAR", "cosmos": "ATOM", "uniswap": "UNI",
+    "stellar": "XLM", "hedera": "HBAR", "filecoin": "FIL", "injective": "INJ", "render": "RENDER",
+    "worldcoin": "WLD", "celestia": "TIA", "ethena": "ENA", "aave": "AAVE", "bonk": "BONK", "floki": "FLOKI",
+    "dogwifhat": "WIF", "pendle": "PENDLE", "jupiter": "JUP", "sei": "SEI", "kaspa": "KAS", "algorand": "ALGO",
+}
+# Büyük harfle yazılmış ama coin olmayan kısaltmalar
+NOT_COINS = {"THE", "AND", "FOR", "NEW", "CEO", "SEC", "ETF", "USA", "USD", "GDP", "CPI", "FED", "IMF", "API",
+             "NFT", "DEX", "CEX", "TVL", "ATH", "AI", "UK", "EU", "US", "IPO", "FBI", "DOJ", "CFTC", "BIS", "ECB",
+             "ONE", "NOT", "ALL", "NOW", "TOP", "BIG", "WIN", "GAS", "MOVE", "HOT", "LOW", "KEY", "PAY", "BTC2"}
+
+
+def coins_in(text: str, bases: set[str]) -> set[str]:
+    """Metinde geçen coin tabanlarını (BTC, SOL...) bulur. bases: borsada işlem gören tabanlar."""
+    found = set()
+    low = text.lower()
+    for name, base in COIN_NAMES.items():
+        if re.search(rf"\b{re.escape(name)}\b", low) and base in bases:
+            found.add(base)
+    for tok in re.findall(r"\b[A-Z0-9]{3,10}\b", text):  # yalnız BÜYÜK harfli kısaltmalar (SOL, PEPE)
+        if tok in bases and tok not in NOT_COINS:
+            found.add(tok)
+    return found

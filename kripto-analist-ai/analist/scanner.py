@@ -1,5 +1,5 @@
 """Piyasa tarayıcı: borsadaki tüm likit USDT paritelerini tarar, kural tabanlı puanla en iyi
-alım fırsatı adaylarını seçer. LLM kullanmaz (ücretsiz ve hızlı); seçilen adaylar ajana gider."""
+alım (long) ve açığa satış (short) fırsatı adaylarını seçer. LLM kullanmaz (ücretsiz ve hızlı); seçilen adaylar ajana gider."""
 from __future__ import annotations
 
 import logging
@@ -90,7 +90,51 @@ def score(ana: dict, ust: dict) -> tuple[float, list[str]]:
     return round(pts, 2), why
 
 
-def scan(mode: str = "orta", top: int = 8, symbols: list[str] | None = None) -> list[dict]:
+def score_short(ana: dict, ust: dict) -> tuple[float, list[str]]:
+    """Açığa satış (short) fırsatı puanı: long kurallarının aynası."""
+    pts, why = 0.0, []
+    price, e = ana["fiyat"], ana["ema"]
+
+    if ust["fiyat"] < ust["ema"]["50"]:
+        pts += 2; why.append("üst zaman dilimi düşüşte")
+    else:
+        pts -= 2; why.append("üst zaman dilimi yükselişte")
+
+    if price < e["50"]:
+        pts += 1
+    if e["20"] < e["50"]:
+        pts += 1; why.append("EMA20 < EMA50")
+    if e["200"] and e["50"] < e["200"]:
+        pts += 1
+
+    h, hp = ana["macd"]["histogram"], ana["macd"]["histogram_onceki"]
+    if hp > 0 >= h:
+        pts += 2; why.append("MACD aşağı kesişim")
+    elif h < hp:
+        pts += 0.5
+
+    r, rp = ana["rsi14"], ana["rsi14_onceki"]
+    if 45 <= r <= 65 and r < rp and price < e["50"]:
+        pts += 1.5; why.append(f"düşüş trendinde tepkiden dönüş (RSI {r})")
+    elif r > 70 and r < rp:
+        pts += 1; why.append(f"aşırı alımdan dönüş (RSI {r})")
+    elif r < 25:
+        pts -= 2; why.append(f"aşırı satım, short geç kalınmış olabilir (RSI {r})")
+
+    if ana["bollinger"]["genislik_yuzdelik"] < 20:
+        pts += 1; why.append("Bollinger sıkışması")
+    if ana["hacim_orani"] > 1.5:
+        pts += 1; why.append(f"hacim artışı x{ana['hacim_orani']}")
+
+    sup = ana["seviyeler"]["destekler"]
+    if sup and (1 - sup[0] / price) < ana["atr_%"] / 100:
+        pts -= 1.5; why.append("hemen altta destek")
+    return round(pts, 2), why
+
+
+def scan(mode: str = "orta", top: int = 8, symbols: list[str] | None = None,
+         directions: tuple[str, ...] = ("long", "short"), min_score: float = 3) -> list[dict]:
+    """Her parite için long ve short puanı hesaplar; en iyi adayları (yön bilgisiyle) döndürür."""
     cfg = MODES[mode]
     symbols = symbols or universe()
     results = []
@@ -101,8 +145,10 @@ def scan(mode: str = "orta", top: int = 8, symbols: list[str] | None = None) -> 
         except Exception as exc:  # yeni listelenmiş/veri eksik pariteler atlanır
             log.debug("%s atlandı: %s", sym, exc)
             continue
-        pts, why = score(ana, ust)
-        results.append({"sembol": sym, "puan": pts, "nedenler": why, "ana": ana, "ust_trend": ust["trend_rejimi"]})
+        for yon in directions:
+            pts, why = (score if yon == "long" else score_short)(ana, ust)
+            results.append({"sembol": sym, "yon": yon, "puan": pts, "nedenler": why, "ana": ana,
+                            "ust_trend": ust["trend_rejimi"]})
     results.sort(key=lambda r: r["puan"], reverse=True)
-    log.info("%s modu: %d parite tarandı", mode, len(results))
-    return [r for r in results if r["puan"] >= 3][:top]
+    log.info("%s modu: %d parite tarandı", mode, len(symbols))
+    return [r for r in results if r["puan"] >= min_score][:top]

@@ -14,7 +14,7 @@ Ayrıntılı mimari: [docs/TASARIM.md](docs/TASARIM.md)
 
 1. **Haber tara** — 28 global kripto, ekonomi/makro (Fed, SEC) ve Türkçe kaynak 10 dakikada bir taranır; önemli gelişmelerde son dakika bildirimi gelir. Korku/Açgözlülük, BTC hakimiyeti ve fonlama oranları da izlenir.
 2. **Kitap oku** — `kutuphane/` klasöründeki kitaplar bölüm bölüm okunur, uygulanabilir dersler çıkarılır.
-3. **Fırsat taraması** — Borsadaki tüm likit coinler 1m'den 1w'ye kadar zaman dilimlerinde taranır; en iyi adayları Claude derinlemesine inceler ve yalnız güçlü olanlar için alım bölgesi + stop + iki hedefli sinyal verir. Sinyaller 15 saniyede bir izlenir; AL / SAT / ZARARI KES bildirimi gelir.
+3. **Fırsat taraması** — Borsadaki tüm likit coinler 1m'den 1w'ye kadar zaman dilimlerinde taranır; en iyi adayları Claude derinlemesine inceler ve yalnız güçlü olanlar için alım bölgesi + stop + iki hedefli sinyal verir (LONG ve SHORT). Güçlü bir kurulum çıkınca anlık bildirim gelir. Sinyaller 15 saniyede bir izlenir; giriş bölgesinde "Girdin mi?" diye sorar, girdiyseniz pozisyonunuzu takip edip hedefte "ŞİMDİ SAT/KAPAT", stop'ta "ŞİMDİ STOP OL" der. Haberde pozisyonunuzun coini geçerse uyarır.
 4. **Tek coin analizi** — Ajan; çoklu zaman dilimi indikatörleri, haberler, web araması, kitap dersleri ve geçmiş hatalarını birleştirip Markdown rapor yazar ve ölçülebilir bir tahmin kaydeder.
 5. **Öğren** — Kapanan sinyaller ve süresi dolan tahminler gerçek fiyatla puanlanır; Claude her sonuçtan ders çıkarır ve **playbook**'unu (kendi kural kitabı) yeniden yazar. Sonraki analizler yeni playbook ile yapılır.
 

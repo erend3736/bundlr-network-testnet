@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS tahminler (
 CREATE TABLE IF NOT EXISTS sinyaller (
     id INTEGER PRIMARY KEY,
     sembol TEXT NOT NULL,
+    yon TEXT NOT NULL DEFAULT 'long',  -- long (alım) | short (açığa satış)
     mod TEXT NOT NULL,            -- kisa | orta | uzun
     zaman_dilimi TEXT NOT NULL,   -- sinyalin kurulduğu ana zaman dilimi
     olusturma TEXT NOT NULL,
@@ -73,7 +74,18 @@ CREATE TABLE IF NOT EXISTS sinyaller (
     cikis_zamani TEXT,
     sonuc TEXT,                   -- hedef2 | tp1_basabas | stop | sure_doldu | girilmedi
     r_katsayi REAL,               -- kazanç / başlangıç riski (R)
-    ders_alindi INTEGER NOT NULL DEFAULT 0
+    ders_alindi INTEGER NOT NULL DEFAULT 0,
+    kullanici TEXT,               -- NULL (cevap yok) | girdi | girmedi
+    kullanici_giris REAL,         -- kullanıcının gerçek giriş fiyatı
+    kullanici_cikis REAL
+);
+
+-- Claude analiz kayıtları: aynı coine kısa sürede tekrar bakmamak ve günlük sınır için
+CREATE TABLE IF NOT EXISTS analizler (
+    id INTEGER PRIMARY KEY,
+    sembol TEXT NOT NULL,
+    tetik TEXT NOT NULL,          -- tarama | anlik | haber | kullanici
+    zaman TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS playbook (
@@ -106,8 +118,30 @@ class KnowledgeBase:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self._migrate()
         if self.playbook() is None:
             self.save_playbook(DEFAULT_PLAYBOOK)
+
+    def _migrate(self) -> None:
+        """Eski veritabanlarına yeni sütunları ekle (sunucudaki mevcut veri korunur)."""
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(sinyaller)")}
+        for name, ddl in (("yon", "TEXT NOT NULL DEFAULT 'long'"), ("kullanici", "TEXT"),
+                          ("kullanici_giris", "REAL"), ("kullanici_cikis", "REAL")):
+            if name not in cols:
+                self.db.execute(f"ALTER TABLE sinyaller ADD COLUMN {name} {ddl}")
+        self.db.commit()
+
+    # ---- analiz sayacı ----
+    def log_analysis(self, sembol: str, tetik: str) -> None:
+        self.db.execute("INSERT INTO analizler(sembol, tetik, zaman) VALUES (?,?,?)", (sembol, tetik, now_iso()))
+        self.db.commit()
+
+    def analyses_since(self, since_iso: str, sembol: str | None = None) -> int:
+        sql, args = "SELECT COUNT(*) FROM analizler WHERE zaman >= ?", [since_iso]
+        if sembol:
+            sql += " AND sembol = ?"
+            args.append(sembol)
+        return self.db.execute(sql, args).fetchone()[0]
 
     # ---- notlar ----
     def add_note(self, tur: str, icerik: str, baslik: str = "", kaynak: str = "") -> int:
@@ -211,10 +245,11 @@ class KnowledgeBase:
     # ---- sinyaller ----
     def add_signal(self, **s) -> int:
         cur = self.db.execute(
-            "INSERT INTO sinyaller(sembol, mod, zaman_dilimi, olusturma, bitis, olusturma_fiyati, giris_alt, giris_ust,"
-            " stop, stop_guncel, hedef1, hedef2, guven, gerekce) VALUES (:sembol, :mod, :zaman_dilimi, :olusturma,"
-            " :bitis, :olusturma_fiyati, :giris_alt, :giris_ust, :stop, :stop, :hedef1, :hedef2, :guven, :gerekce)",
-            {"olusturma": now_iso(), **s},
+            "INSERT INTO sinyaller(sembol, yon, mod, zaman_dilimi, olusturma, bitis, olusturma_fiyati, giris_alt,"
+            " giris_ust, stop, stop_guncel, hedef1, hedef2, guven, gerekce) VALUES (:sembol, :yon, :mod,"
+            " :zaman_dilimi, :olusturma, :bitis, :olusturma_fiyati, :giris_alt, :giris_ust, :stop, :stop, :hedef1,"
+            " :hedef2, :guven, :gerekce)",
+            {"olusturma": now_iso(), "yon": "long", **s},
         )
         self.db.commit()
         return cur.lastrowid
@@ -234,7 +269,7 @@ class KnowledgeBase:
 
     def signal_stats(self) -> dict:
         rows = [dict(r) for r in self.db.execute(
-            "SELECT mod, sonuc, r_katsayi FROM sinyaller WHERE durum='kapandi'")]
+            "SELECT mod, yon, sonuc, r_katsayi, kullanici FROM sinyaller WHERE durum='kapandi'")]
         iptal = self.db.execute("SELECT COUNT(*) FROM sinyaller WHERE durum='iptal'").fetchone()[0]
         if not rows:
             return {"kapanan_sinyal": 0, "girilmeden_iptal": iptal}
@@ -251,6 +286,13 @@ class KnowledgeBase:
         out = {"kapanan_sinyal": len(rows), "girilmeden_iptal": iptal, "genel": summary(rows)}
         for mod in sorted({r["mod"] for r in rows}):
             out[mod] = summary([r for r in rows if r["mod"] == mod])
+        for yon in ("long", "short"):
+            sub_rows = [r for r in rows if r["yon"] == yon]
+            if sub_rows:
+                out[yon] = summary(sub_rows)
+        mine = [r for r in rows if r["kullanici"] == "girdi"]
+        if mine:
+            out["senin_islemlerin"] = summary(mine)
         return out
 
     # ---- playbook ----

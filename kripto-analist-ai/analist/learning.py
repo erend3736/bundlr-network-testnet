@@ -101,9 +101,9 @@ def learn_from_signals(kb: KnowledgeBase) -> int:
         "SELECT * FROM sinyaller WHERE durum='kapandi' AND ders_alindi=0 ORDER BY id")]
     for sig in rows:
         detail = {k: sig[k] for k in (
-            "sembol", "mod", "zaman_dilimi", "olusturma", "olusturma_fiyati", "giris_alt", "giris_ust", "stop",
+            "sembol", "yon", "mod", "zaman_dilimi", "olusturma", "olusturma_fiyati", "giris_alt", "giris_ust", "stop",
             "hedef1", "hedef2", "guven", "gerekce", "giris_fiyati", "giris_zamani", "tp1_vuruldu",
-            "cikis_fiyati", "cikis_zamani", "sonuc", "r_katsayi")}
+            "cikis_fiyati", "cikis_zamani", "sonuc", "r_katsayi", "kullanici", "kullanici_giris", "kullanici_cikis")}
         try:  # stop sonrası fiyat ne yaptı? (stop çok mu dardı anlamak için)
             after = market_data.ohlcv(sig["sembol"], "1h", limit=48,
                                       since_ms=int(datetime.fromisoformat(sig["cikis_zamani"]).timestamp() * 1000))
@@ -115,6 +115,7 @@ def learn_from_signals(kb: KnowledgeBase) -> int:
             messages=[{"role": "user", "content": (
                 "Verdiğin bir al-sat sinyali kapandı. Sonucu gerekçenle karşılaştır ve Türkçe ders çıkar. "
                 "Stop çok mu dardı/genişti, giriş erken/geç miydi, hedef gerçekçi miydi, kârlıysa şans mıydı? "
+                "yon=short ise düşüşten kazanılan açığa satış işlemidir. "
                 "R katsayısı: +2R = riskin iki katı kâr, -1R = tam stop.\n\n"
                 + json.dumps(detail, ensure_ascii=False)
             )}],
@@ -125,7 +126,7 @@ def learn_from_signals(kb: KnowledgeBase) -> int:
         h: HataDersi = resp.parsed_output
         kb.add_note(
             "hata_dersi",
-            f"Sinyal sonucu: {sig['sonuc']} ({sig['r_katsayi']:+}R), mod {sig['mod']} {sig['zaman_dilimi']}\n"
+            f"Sinyal sonucu ({(sig.get('yon') or 'long').upper()}): {sig['sonuc']} ({sig['r_katsayi']:+}R), mod {sig['mod']} {sig['zaman_dilimi']}\n"
             f"Ne oldu: {h.ne_oldu}\nNeden: {h.neden}\nDers: {h.ders}\nGüven ayarı: {h.guven_ayari}",
             baslik=h.ders[:120], kaynak=f"sinyal#{sig['id']} {sig['sembol']}",
         )
