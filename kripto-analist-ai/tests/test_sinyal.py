@@ -202,3 +202,21 @@ def test_calls_since_counts_calls_not_coins(tmp_path):
         kb.log_analysis(sym, "anlik", "2026-12-07T11:00:00+00:00")    # tek inceleme, 2 coin
     kb.log_analysis("F/USDT", "pump", "2026-12-07T12:00:00+00:00")
     assert kb.calls_since("2026-12-07T00:00:00+00:00") == 2
+
+
+def test_rule_learning_from_results(tmp_path):
+    from analist import pump
+    kb = KnowledgeBase(tmp_path / "l.db")
+    hit = {"sembol": "X/USDT", "tur": "pump", "degisim_5dk": 6.0, "degisim_15dk": 8.0, "fiyat": 1.0}
+    cand = {"yon": "long", "puan": 6, "nedenler": ["a"], "ana": {"fiyat": 1.0, "atr14": 0.01, "rsi14": 88}}
+    key = pump.setup_key(hit, cand)
+    assert key == "kural|pump|long|puan_orta|rsi_asiri"
+    p = pump.plan_from(hit, cand, True, kb.setup_stats(key))
+    assert p and p["kurulum"] == key and "0/5" in p["gerekce"]
+    for r in (-1.0, -1.0, 0.8, -1.0, -1.0):   # 5 deneme, ortalama zarar
+        sid = kb.add_signal(**(p | {"bitis": NOW.isoformat()}))
+        kb.update_signal(sid, durum="kapandi", sonuc="x", r_katsayi=r)
+    st = kb.setup_stats(key)
+    assert st["n"] == 5 and st["ort_r"] < 0
+    assert pump.plan_from(hit, cand, True, st) is None          # öğrendi: artık önermiyor
+    assert kb.learned_summary()["kapanan_sinyal"] == 5

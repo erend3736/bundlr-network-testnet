@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS sinyaller (
     sembol TEXT NOT NULL,
     yon TEXT NOT NULL DEFAULT 'long',  -- long (alım) | short (açığa satış)
     kaldirac REAL NOT NULL DEFAULT 1,  -- önerilen kaldıraç (1-5x)
+    kurulum TEXT,                 -- kurulum türü anahtarı (öğrenme istatistiği için)
     mod TEXT NOT NULL,            -- kisa | orta | uzun
     zaman_dilimi TEXT NOT NULL,   -- sinyalin kurulduğu ana zaman dilimi
     olusturma TEXT NOT NULL,
@@ -128,7 +129,7 @@ class KnowledgeBase:
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(sinyaller)")}
         for name, ddl in (("yon", "TEXT NOT NULL DEFAULT 'long'"), ("kullanici", "TEXT"),
                           ("kullanici_giris", "REAL"), ("kullanici_cikis", "REAL"),
-                          ("kaldirac", "REAL NOT NULL DEFAULT 1")):
+                          ("kaldirac", "REAL NOT NULL DEFAULT 1"), ("kurulum", "TEXT")):
             if name not in cols:
                 self.db.execute(f"ALTER TABLE sinyaller ADD COLUMN {name} {ddl}")
         self.db.commit()
@@ -234,6 +235,30 @@ class KnowledgeBase:
         )
         self.db.commit()
 
+    def setup_stats(self, kurulum: str | None = None) -> dict | list[dict]:
+        """Kurulum türüne göre kapanan sinyal sonuçları (ücretsiz öğrenme). kurulum verilirse tek sözlük."""
+        sql = ("SELECT kurulum, COUNT(*) n, AVG(r_katsayi) ort_r, SUM(r_katsayi > 0) kazanan FROM sinyaller "
+               "WHERE durum='kapandi' AND kurulum IS NOT NULL")
+        if kurulum:
+            r = self.db.execute(sql + " AND kurulum=?", (kurulum,)).fetchone()
+            return {"n": r["n"] or 0, "ort_r": round(r["ort_r"] or 0, 2), "kazanan": r["kazanan"] or 0}
+        rows = self.db.execute(sql + " GROUP BY kurulum ORDER BY n DESC").fetchall()
+        return [{"kurulum": r["kurulum"], "n": r["n"], "ort_r": round(r["ort_r"] or 0, 2), "kazanan": r["kazanan"]}
+                for r in rows]
+
+    def learned_summary(self) -> dict:
+        """Botun şimdiye kadar biriktirdiği bilgi (ücretsiz, /ogrendiklerim için)."""
+        c = lambda q, *a: self.db.execute(q, a).fetchone()[0]  # noqa: E731
+        return {
+            "kitap": c("SELECT COUNT(*) FROM okunan_kitaplar"),
+            "kitap_dersi": c("SELECT COUNT(*) FROM notlar WHERE tur='kitap_dersi'"),
+            "hata_dersi": c("SELECT COUNT(*) FROM notlar WHERE tur='hata_dersi'"),
+            "rapor": c("SELECT COUNT(*) FROM notlar WHERE tur='rapor'"),
+            "haber": c("SELECT COUNT(*) FROM haberler"),
+            "kapanan_sinyal": c("SELECT COUNT(*) FROM sinyaller WHERE durum='kapandi'"),
+            "acik_sinyal": c("SELECT COUNT(*) FROM sinyaller WHERE durum IN ('bekliyor','aktif')"),
+        }
+
     def stats(self) -> dict:
         rows = [
             json.loads(r["sonuc"]) | {"guven": r["guven"]}
@@ -255,10 +280,10 @@ class KnowledgeBase:
     def add_signal(self, **s) -> int:
         cur = self.db.execute(
             "INSERT INTO sinyaller(sembol, yon, mod, zaman_dilimi, olusturma, bitis, olusturma_fiyati, giris_alt,"
-            " giris_ust, stop, stop_guncel, hedef1, hedef2, guven, gerekce, kaldirac) VALUES (:sembol, :yon, :mod,"
+            " giris_ust, stop, stop_guncel, hedef1, hedef2, guven, gerekce, kaldirac, kurulum) VALUES (:sembol, :yon, :mod,"
             " :zaman_dilimi, :olusturma, :bitis, :olusturma_fiyati, :giris_alt, :giris_ust, :stop, :stop, :hedef1,"
-            " :hedef2, :guven, :gerekce, :kaldirac)",
-            {"olusturma": now_iso(), "yon": "long", "kaldirac": 1, **s},
+            " :hedef2, :guven, :gerekce, :kaldirac, :kurulum)",
+            {"olusturma": now_iso(), "yon": "long", "kaldirac": 1, "kurulum": None, **s},
         )
         self.db.commit()
         return cur.lastrowid

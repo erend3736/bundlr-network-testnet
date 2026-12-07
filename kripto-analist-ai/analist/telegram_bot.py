@@ -80,6 +80,7 @@ YARDIM = """Kripto Analist AI 🤖
 /piyasa — korku/açgözlülük, BTC hakimiyeti, fonlama oranları
 /kaynaklar — haber kaynaklarının çalışma durumu
 /ogren — kapanan sinyallerden ders çıkar, kurallarını güncelle
+/ogrendiklerim — kaç kitap okudu, kaç denemeden ders çıkardı, hangi kurulumlar kazandırıyor
 /kurallar — ajanın güncel çalışma kitabı (playbook)
 /istatistik — sinyal başarı oranı ve kâr/zarar (R)
 /tasarruf ac — Claude kredisini koru (az inceleme) · /tasarruf kapat
@@ -546,18 +547,24 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
             c = next((x for x in cands if x["yon"] == want), None)
             if not c:
                 return None
-            plan = pump.plan_from(h, c, bool(market_data.futures_symbol(h["sembol"])))
+            k = _kb()
+            stats = k.setup_stats(pump.setup_key(h, c))
+            ok, _, lesson = pump.judge(stats)
+            if not ok:
+                return lesson  # geçmişte zarar ettiren kurulum: öğrendi, plan vermiyor
+            plan = pump.plan_from(h, c, bool(market_data.futures_symbol(h["sembol"])), stats)
             if not plan:
                 return None
             plan["bitis"] = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat(timespec="seconds")
-            k = _kb()
             return k.signal(k.add_signal(**plan))
         try:
             sig = await asyncio.to_thread(rule)
         except Exception:
             log.exception("kural planı hatası")
             sig = None
-        if sig:
+        if isinstance(sig, str):
+            await broadcast(context.bot, head + f"🧠 Öğrendim: {sig}. Kovalamayın.")
+        elif sig:
             await broadcast(context.bot, head + "Claude hakkım bitti; kurallarımla plan çıkardım (düşük güven, en fazla 2x):")
             await broadcast(context.bot, agent.signal_text(sig), entry_buttons(sig["id"]))
             open_syms.add(h["sembol"])
@@ -597,6 +604,26 @@ def _version() -> str:
                               timeout=10).stdout.strip() or "bilinmiyor"
     except Exception:
         return "bilinmiyor"
+
+
+@guarded
+async def ogrendiklerim(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    kb = _kb()
+    o = kb.learned_summary()
+    lines = ["🧠 Şimdiye kadar öğrendiklerim (sunucuda kayıtlı, güncellemede silinmez):",
+             f"📚 {o['kitap']} kitap → {o['kitap_dersi']} ders",
+             f"🔁 {o['kapanan_sinyal']} kapanan deneme → {o['hata_dersi']} tecrübe dersi",
+             f"📊 {o['rapor']} analiz raporu · 📰 {o['haber']} haber",
+             f"⏳ Şu an takipte: {o['acik_sinyal']} sinyal"]
+    setups = [x for x in kb.setup_stats() if x["n"]][:6]
+    if setups:
+        lines.append("\nKurulum türlerine göre sonuçlar (ücretsiz kural planları):")
+        for x in setups:
+            mark = "✅" if x["ort_r"] > 0 else "❌"
+            lines.append(f"{mark} {x['kurulum'].replace('kural|', '')}: {x['n']} deneme, %{x['kazanan'] * 100 // x['n']} kazanç, {x['ort_r']:+}R")
+        lines.append(f"(En az {pump.MIN_SAMPLES} denemede zarar ettiren türleri artık önermiyorum.)")
+    lines.append("\nKurallarım: /kurallar")
+    await update.message.reply_text("\n".join(lines))
 
 
 @guarded
@@ -667,6 +694,7 @@ COMMANDS = [
     ("piyasa", "Korku endeksi, BTC hakimiyeti, fonlama"),
     ("istatistik", "Kazanma oranı ve kâr/zarar"),
     ("tasarruf", "Kredi koruma: /tasarruf ac veya kapat"),
+    ("ogrendiklerim", "Öğrendikleri: kitaplar, denemeler, sonuçlar"),
     ("kurallar", "Botun öğrendiği kurallar"),
     ("ogren", "Kapanan işlemlerden ders çıkar"),
     ("kaynaklar", "Haber kaynaklarının durumu"),
@@ -756,6 +784,7 @@ def main() -> None:
     app.add_handler(CommandHandler("guncelle", guncelle))
     app.add_handler(CommandHandler("surum", surum))
     app.add_handler(CommandHandler("tasarruf", tasarruf))
+    app.add_handler(CommandHandler("ogrendiklerim", ogrendiklerim))
     app.add_handler(CommandHandler("guncelleme_log", guncelleme_log))
     app.add_handler(CommandHandler("analiz", analiz, block=False))
     app.add_handler(CommandHandler("firsat", firsat, block=False))

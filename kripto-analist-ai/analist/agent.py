@@ -222,7 +222,7 @@ def build_signal_tool(kb: KnowledgeBase, mode: str, created: list[int]):
             return f"HATA: giriş bölgesi güncel fiyattan ({price}) çok uzak; bu modda en fazla %{MAX_UZAKLIK[mode]*100:.0f}."
         bitis = (datetime.now(timezone.utc) + timedelta(hours=sure_saat)).isoformat(timespec="seconds")
         sid = kb.add_signal(
-            sembol=sembol, yon=yon, kaldirac=lev, mod=mode, zaman_dilimi=zaman_dilimi, bitis=bitis, olusturma_fiyati=price,
+            sembol=sembol, yon=yon, kaldirac=lev, mod=mode, kurulum=f"claude|{mode}|{yon}", zaman_dilimi=zaman_dilimi, bitis=bitis, olusturma_fiyati=price,
             giris_alt=giris_alt, giris_ust=giris_ust, stop=stop, hedef1=hedef1, hedef2=hedef2,
             guven=guven, gerekce=gerekce,
         )

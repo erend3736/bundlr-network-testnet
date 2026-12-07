@@ -73,7 +73,30 @@ RULE_MIN_SCORE = float(os.getenv("ANALIST_KURAL_ESIK", "4"))
 RULE_MAX_LEV = 2.0  # Claude'un incelemediği kural tabanlı planlarda kaldıraç en fazla 2x
 
 
-def plan_from(hit: dict, cand: dict, has_futures: bool) -> dict | None:
+MIN_SAMPLES = 5  # bir kurulum türü hakkında karar vermek için gereken kapanmış işlem sayısı
+
+
+def setup_key(hit: dict, cand: dict) -> str:
+    """Benzer durumları gruplayan anahtar: tür, yön, kural puanı ve RSI aralığı."""
+    rsi = cand["ana"].get("rsi14")
+    rsi_b = "?" if rsi is None else ("asiri" if rsi >= 80 or rsi <= 20 else "yuksek" if rsi >= 65 or rsi <= 35 else "normal")
+    puan_b = "guclu" if cand["puan"] >= 7 else "orta"
+    return f"kural|{hit['tur']}|{cand['yon']}|puan_{puan_b}|rsi_{rsi_b}"
+
+
+def judge(stats: dict | None) -> tuple[bool, float, str]:
+    """Geçmiş sonuçlara göre: (plan verilsin mi, güven, açıklama)."""
+    if not stats or stats["n"] < MIN_SAMPLES:
+        n = stats["n"] if stats else 0
+        return True, 0.5, f"bu kurulum için {n}/{MIN_SAMPLES} deneme, henüz öğreniyorum"
+    win = stats["kazanan"] / stats["n"]
+    if stats["ort_r"] < 0:
+        return False, 0.0, f"bu kurulum {stats['n']} denemede ortalama {stats['ort_r']:+}R zarar ettirdi, artık vermiyorum"
+    conf = round(min(0.7, 0.45 + win * 0.3 + min(stats["ort_r"], 1) * 0.1), 2)
+    return True, conf, f"bu kurulum {stats['n']} denemede %{win*100:.0f} kazandı, ortalama {stats['ort_r']:+}R"
+
+
+def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = None) -> dict | None:
     """Claude'suz, kural tabanlı pump/dump planı: zirveyi kovalamak yerine geri çekilmede giriş.
 
     hit: detect() çıktısı; cand: scanner.scan('kisa') adayı (yon, puan, ana=5m snapshot).
@@ -85,6 +108,9 @@ def plan_from(hit: dict, cand: dict, has_futures: bool) -> dict | None:
     if cand["yon"] != yon or cand["puan"] < RULE_MIN_SCORE:
         return None  # hareket var ama trend/momentum teyidi yok: plan verme
     if yon == "short" and not has_futures:
+        return None
+    ok, conf, lesson = judge(stats)
+    if not ok:
         return None
     a = cand["ana"]
     price, atr = float(a["fiyat"]), float(a["atr14"])
@@ -106,7 +132,7 @@ def plan_from(hit: dict, cand: dict, has_futures: bool) -> dict | None:
     return {
         "sembol": hit["sembol"], "yon": yon, "kaldirac": lev, "mod": "kural", "zaman_dilimi": "5m",
         "olusturma_fiyati": price, "giris_alt": lo, "giris_ust": hi, "stop": stop, "hedef1": h1, "hedef2": h2,
-        "guven": 0.5,
+        "guven": conf, "kurulum": setup_key(hit, cand),
         "gerekce": (f"KURAL TABANLI (Claude incelemedi): {hit['tur']} %{move:+.1f}, kural puanı {cand['puan']} "
-                    f"({', '.join(cand['nedenler'][:3])}). Zirve kovalanmaz; {'geri çekilmede' if yon == 'long' else 'tepkide'} giriş."),
+                    f"({', '.join(cand['nedenler'][:3])}). Zirve kovalanmaz; {'geri çekilmede' if yon == 'long' else 'tepkide'} giriş. Tecrübe: {lesson}."),
     }
