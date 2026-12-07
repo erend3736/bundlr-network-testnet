@@ -17,7 +17,12 @@ MODES = {
 }
 
 STABLE = {"USDC", "FDUSD", "TUSD", "DAI", "USDP", "BUSD", "USDE", "USD1", "PYUSD", "EUR", "TRY", "GBP",
-          "BRL", "AEUR", "EURI", "XUSD", "PAXG"}
+          "BRL", "AEUR", "EURI", "XUSD", "PAXG", "RLUSD", "USDS", "USDD", "FRAX", "LUSD", "GUSD", "USDX",
+          "BFUSD", "XAUT", "EURC", "USDQ", "USDG", "USTC"}
+# Hisse senedi gibi davranan tokenler ve kullanıcının eklediği hariç tutulanlar (ANALIST_HARIC="AAA,BBB")
+EXCLUDE = {"NVDAB", "TSLAB", "AAPLB", "MSTRB", "COINB", "SPYB", "QQQB"} | {
+    x.strip().upper() for x in os.getenv("ANALIST_HARIC", "").split(",") if x.strip()}
+MIN_RANGE_PCT = 1.0  # 24 saatte %1'den az oynayan (stabil benzeri) pariteler atlanır
 LEVERAGED = ("UP", "DOWN", "BULL", "BEAR")
 
 UNIVERSE_SIZE = int(os.getenv("ANALIST_TARAMA_ADET", "120"))   # hacme göre ilk N parite
@@ -34,7 +39,10 @@ def universe(limit: int = UNIVERSE_SIZE) -> list[str]:
         if not m or not m.get("spot") or not m.get("active", True) or m.get("quote") != "USDT":
             continue
         base = m.get("base", "")
-        if base in STABLE or base.endswith(LEVERAGED):
+        if base in STABLE or base in EXCLUDE or base.endswith(LEVERAGED):
+            continue
+        hi, lo = t.get("high") or 0, t.get("low") or 0
+        if lo and (hi / lo - 1) * 100 < MIN_RANGE_PCT:
             continue
         qv = t.get("quoteVolume") or 0
         if qv >= MIN_QUOTE_VOLUME:
