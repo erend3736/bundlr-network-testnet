@@ -76,9 +76,13 @@ def read_book(path: Path, kb: KnowledgeBase) -> int:
             max_tokens=8000,
             messages=[{"role": "user", "content": PROMPT.format(kitap=path.stem, i=i, n=len(parts), metin=part)}],
             output_format=BolumOzeti,
-            **llm.common(effort="medium"),
+            **llm.common(effort="medium", model=config.BOOK_MODEL),
         )
-        llm.check(resp)
+        try:
+            llm.check(resp)
+        except RuntimeError as exc:  # tek bölüm reddedildi/kesildi: kitabın kalanına devam et
+            print(f"[kitap] {path.name} bölüm {i}/{len(parts)} atlandı: {exc}")
+            continue
         b: BolumOzeti = resp.parsed_output
         kb.add_note(
             "kitap_ozeti", f"{b.ozet}\nKavramlar: {', '.join(b.kavramlar)}",

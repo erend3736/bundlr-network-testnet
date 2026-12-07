@@ -5,6 +5,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 MODEL = os.getenv("ANALIST_MODEL", "claude-opus-5-5")
+# Kitap okuma (çok parça, yüksek hacim) için ucuz model; analiz ve al-sat kararları MODEL ile yapılır.
+BOOK_MODEL = os.getenv("ANALIST_KITAP_MODEL", "claude-haiku-5-5")
 DB_PATH = Path(os.getenv("ANALIST_DB", ROOT / "veri" / "bilgi.db"))
 LIBRARY_DIR = Path(os.getenv("ANALIST_KUTUPHANE", ROOT / "kutuphane"))
 REPORTS_DIR = Path(os.getenv("ANALIST_RAPORLAR", ROOT / "raporlar"))

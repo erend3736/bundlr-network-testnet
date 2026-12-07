@@ -14,18 +14,17 @@ def client() -> anthropic.Anthropic:
     return anthropic.Anthropic()
 
 
-def common(effort: str = "high") -> dict:
+def common(effort: str = "high", model: str | None = None) -> dict:
     """Her isteğe eklenen ayarlar.
 
     - Uyarlanabilir düşünme Opus 5.5'te varsayılan olarak açıktır; derinliği `effort` belirler.
     - Güvenlik sınıflandırıcısı reddederse sunucu, varsayılan yedek modelle aynı isteği yeniden çalıştırır.
     """
-    return {
-        "model": config.MODEL,
-        "output_config": {"effort": effort},
-        "betas": [config.FALLBACK_BETA],
-        "fallbacks": "default",
-    }
+    model = model or config.MODEL
+    opts = {"model": model, "output_config": {"effort": effort}}
+    if "haiku" not in model:  # Haiku'da sunucu tarafı yedek model yok
+        opts |= {"betas": [config.FALLBACK_BETA], "fallbacks": "default"}
+    return opts
 
 
 def check(response) -> None:
