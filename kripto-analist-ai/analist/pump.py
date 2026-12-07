@@ -70,7 +70,8 @@ def poll() -> list[dict]:
 
 
 RULE_MIN_SCORE = float(os.getenv("ANALIST_KURAL_ESIK", "4"))
-RULE_MAX_LEV = 2.0  # Claude'un incelemediği kural tabanlı planlarda kaldıraç en fazla 2x
+RULE_MAX_LEV = 2.0
+MIN_STOP_PCT = float(os.getenv("ANALIST_KURAL_MIN_STOP", "1.2"))  # Claude'un incelemediği kural tabanlı planlarda kaldıraç en fazla 2x
 
 
 MIN_SAMPLES = 5  # bir kurulum türü hakkında karar vermek için gereken kapanmış işlem sayısı
@@ -121,8 +122,9 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
     z1, z2 = price - sign * 0.5 * atr, price - sign * 1.5 * atr
     lo, hi = min(z1, z2), max(z1, z2)
     mid = (lo + hi) / 2
-    stop = (lo - 1.5 * atr) if yon == "long" else (hi + 1.5 * atr)
-    risk = abs(mid - stop)
+    # Stop: 5 dk gürültüsüne takılmasın diye en az 2,5 ATR ve en az %MIN_STOP_PCT uzakta
+    risk = max(2.5 * atr, mid * MIN_STOP_PCT / 100)
+    stop = mid - sign * risk
     h1, h2 = mid + sign * 1.2 * risk, mid + sign * 2.2 * risk
     if min(lo, stop, h1, h2) <= 0:
         return None

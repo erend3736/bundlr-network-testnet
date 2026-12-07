@@ -152,11 +152,19 @@ def safe_leverage(stop_pct: float) -> float:
     return float(max(1, min(int(MAX_KALDIRAC), int(100 / (3 * stop_pct)))))
 
 
+MAX_MARGIN_PCT = 30.0  # tek işleme kasanın en fazla %30'u teminat olarak konur
+
+
 def margin_for(stop_pct: float, lev: float, balance: float = 100.0) -> float:
-    """Stop olunursa kasanın RISK_PER_TRADE %'i kaybedilecek teminat miktarı."""
+    """Stop olunursa kasanın en fazla RISK_PER_TRADE %'i kaybedilecek teminat (kasanın %30'unu geçmez)."""
     if stop_pct <= 0:
         return 0.0
-    return min(balance, balance * RISK_PER_TRADE / (stop_pct * lev))
+    return min(balance * MAX_MARGIN_PCT / 100, balance * RISK_PER_TRADE / (stop_pct * lev))
+
+
+def risk_pct(stop_pct: float, lev: float, balance: float = 100.0) -> float:
+    """margin_for ile girilirse stop'ta kasanın yüzde kaçı gider."""
+    return margin_for(stop_pct, lev, balance) * lev * stop_pct / 100 / balance * 100
 
 
 MIN_GUVEN = float(os.getenv("ANALIST_MIN_GUVEN", "0.6"))
@@ -352,7 +360,7 @@ def signal_text(s: dict) -> str:
         f"Güven: %{s['guven']*100:.0f} · ⏱ İşlem süresi: ~{_hours(s)} saat (en geç {_tr_time(s['bitis'])})\n"
         f"Neden: {_short(s['gerekce'], 220)}\n"
         f"💼 Kasa yönetimi: 100$ kasada en fazla {margin_for(stop_pct, lev):.0f}$ teminat"
-        f"{f' × {lev:g}x' if lev > 1 else ''} (stop olursa kasanın %{RISK_PER_TRADE:g}'si gider)\n"
+        f"{f' × {lev:g}x' if lev > 1 else ''} (stop olursa kasanın %{risk_pct(stop_pct, lev):.1f}'i gider)\n"
         + (f"Kaldıraçta %{100 / lev:.0f} ters hareket likidasyon demek; stop %{stop_pct:.1f}'te. Stop'u borsaya MUTLAKA gir.\n"
            if lev > 1 or short else "")
         + ("Fiyat şu an bölgede. İşleme girersen aşağıdan bildir, takip edeyim."

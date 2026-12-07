@@ -161,6 +161,7 @@ def test_safe_leverage_and_margin():
     assert safe_leverage(10) == 3       # %10 stop -> 3x (likidasyon ~%33)
     assert safe_leverage(40) == 1
     assert round(margin_for(2.0, 5)) == 20   # 100$ kasa, %2 risk, %2 stop, 5x -> 20$ teminat
+    assert margin_for(0.7, 2) == 30          # dar stop: kasanın tamamı değil, en fazla %30
 
 
 def test_signal_text_leverage():
@@ -230,3 +231,11 @@ def test_rule_plan_for_instant_candidate_and_credit_error():
     assert p["yon"] == "short" and p["kurulum"] == "kural|anlik|short|puan_guclu|rsi_normal"
     assert is_credit_error(Exception("Your credit balance is too low to access the Anthropic API"))
     assert not is_credit_error(Exception("timeout"))
+
+
+def test_rule_plan_stop_not_too_tight():
+    from analist import pump
+    cand = {"yon": "short", "puan": 6, "nedenler": ["x"], "ana": {"fiyat": 5.194, "atr14": 0.008, "rsi14": 50}}
+    p = pump.plan_from({"sembol": "INJ/USDT", "tur": "anlik", "fiyat": 5.194}, cand, True)
+    mid = (p["giris_alt"] + p["giris_ust"]) / 2
+    assert (p["stop"] / mid - 1) * 100 >= 1.19   # INJ'deki %0,7'lik stop artık yok
