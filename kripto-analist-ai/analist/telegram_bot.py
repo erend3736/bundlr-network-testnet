@@ -58,6 +58,30 @@ SAVER_MAX_DAY = 3
 def saver_on() -> bool:
     return SAVER_FILE.exists()
 
+
+# Claude kredisi bitince: otomatik işler ücretsiz kurallarla devam eder, saatte bir yeniden denenir.
+CREDIT_RETRY = 3600
+_credit_out_since = 0.0
+
+
+def claude_ok() -> bool:
+    return time.time() - _credit_out_since > CREDIT_RETRY
+
+
+def is_credit_error(exc: Exception) -> bool:
+    t = str(exc).lower()
+    return "credit balance" in t or "billing" in t or "insufficient" in t or "quota" in t
+
+
+async def mark_credit_out(bot) -> None:
+    global _credit_out_since
+    first = claude_ok()
+    _credit_out_since = time.time()
+    if first:
+        await broadcast(bot, "💳 Claude kredisi bitti. Ücretsiz modda devam ediyorum: fiyat takibi, pump avı, "
+                             "kural tabanlı planlar ve sonuçlardan öğrenme çalışıyor. Kredi yükleyince saatte bir "
+                             "kontrol edip akıllı analize kendiliğinden dönerim.")
+
 UPDATE_URL = ("https://raw.githubusercontent.com/erend3736/bundlr-network-testnet/"
               "claude/quirky-planck-4hqcys/kripto-analist-ai/kur.sh")
 UPDATE_LOG = "/var/log/kripto-guncelle.log"
@@ -150,6 +174,11 @@ def guarded(fn):
         try:
             return await fn(update, context)
         except Exception as exc:
+            if is_credit_error(exc):
+                await mark_credit_out(context.bot)
+                return await update.message.reply_text(
+                    "💳 Claude kredisi bitti, bu komut kredi istiyor. Konsoldan bakiye yükleyince tekrar deneyin. "
+                    "Ücretsiz komutlar çalışıyor: /sinyaller /piyasa /ogrendiklerim /istatistik")
             log.exception("komut hatası")
             await update.message.reply_text(f"⚠️ Hata: {exc}")
     return wrapper
@@ -433,8 +462,8 @@ async def news_job(context: ContextTypes.DEFAULT_TYPE):
     hot = news.breaking(new)
     if hot:
         try:
-            if saver_on():
-                raise RuntimeError("tasarruf modu")
+            if saver_on() or not claude_ok():
+                raise RuntimeError("tasarruf modu / kredi yok")
             text = await asyncio.to_thread(agent.brief_news, hot)
         except Exception:  # kredi yoksa / hata olursa kısa başlık listesi
             if not saver_on():
@@ -492,24 +521,32 @@ async def news_reaction(bot, items: list[dict]) -> None:
 
 
 async def analyze_candidates(bot, mode: str, cands: list[dict] | None = None, sym_list: list[str] | None = None,
-                             tetik: str = "anlik", not_: str = "") -> None:
-    """Belirli adayları Claude'a incelet; çıkan sinyalleri butonlarla gönder."""
-    if _scan_lock.locked():
-        return
+                             tetik: str = "anlik", not_: str = "") -> bool:
+    """Belirli adayları Claude'a incelet; çıkan sinyalleri butonlarla gönder. Claude çalışamadıysa False."""
+    if _scan_lock.locked() or not claude_ok():
+        return False
     async with _scan_lock:
         def work():
             cs = cands or scanner.scan("kisa" if mode == "pump" else mode, symbols=sym_list, top=2, min_score=-99)
             if not cs:
                 return None, []
             return agent.find_opportunities(_kb(), mode, candidates=cs, tetik=tetik, not_=not_)
-        report, sigs = await asyncio.to_thread(work)
+        try:
+            report, sigs = await asyncio.to_thread(work)
+        except Exception as exc:
+            if is_credit_error(exc):
+                await mark_credit_out(bot)
+            else:
+                log.exception("inceleme hatası")
+            return False
     if report is None:
-        return
+        return True
     head = {"anlik": "⚡ ANLIK FIRSAT", "pump": "🚀 PUMP/DUMP İNCELEMESİ"}.get(tetik, "📰 HABER + ANALİZ")
     if sigs or tetik in ("haber", "pump"):
         await broadcast(bot, f"{head}\n{agent.short_summary(report, 10)}")
     for sig in sigs:
         await broadcast(bot, agent.signal_text(sig), entry_buttons(sig["id"]))
+    return True
 
 
 PUMP_SECONDS = int(os.getenv("ANALIST_PUMP_SANIYE", "60"))
@@ -530,7 +567,7 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
         icon = "🚀 PUMP" if h["tur"] == "pump" else "💥 DUMP"
         if h["sembol"] in open_syms:
             continue
-        can_analyze = _budget_left(kb) > 0 and kb.analyses_since(_since(2), h["sembol"]) == 0
+        can_analyze = claude_ok() and _budget_left(kb) > 0 and kb.analyses_since(_since(2), h["sembol"]) == 0
         ch = lambda v: "—" if v is None else f"{v:+.1f}%"  # noqa: E731
         head = (f"{icon} {h['sembol']}: 5 dk {ch(h['degisim_5dk'])} · 15 dk {ch(h['degisim_15dk'])} "
                 f"· fiyat {tracker.fmt(h['fiyat'])}\n")
@@ -538,8 +575,9 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
             await broadcast(context.bot, head + "🔎 İnceliyorum: kâr fırsatı var mı, long mu short mu…")
             note = (f"Hareket: {json.dumps(h, ensure_ascii=False)}. Fiyat 5 dakikada %{h['degisim_5dk']}, "
                     f"15 dakikada %{h['degisim_15dk']} değişti.")
-            await analyze_candidates(context.bot, "pump", sym_list=[h["sembol"]], tetik="pump", not_=note)
-            return  # dakikada en fazla bir inceleme
+            if await analyze_candidates(context.bot, "pump", sym_list=[h["sembol"]], tetik="pump", not_=note):
+                return  # dakikada en fazla bir inceleme
+            # Claude çalışamadı (kredi vb.): aşağıda ücretsiz kural planına düş
         # Claude hakkı yok: öğrenilmiş kurallarla ücretsiz plan
         def rule():
             cands = scanner.scan("kisa", symbols=[h["sembol"]], top=2, min_score=-99)
@@ -572,6 +610,38 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
             await broadcast(context.bot, head + "Trend/momentum teyidi yok, plan vermiyorum. Kovalamayın.")
 
 
+RULE_PLANS_PER_DAY = int(os.getenv("ANALIST_KURAL_PLAN_GUN", "6"))
+
+
+async def rule_plans(bot, cands: list[dict]) -> None:
+    """Claude'suz kısa süreli planlar (günde en fazla RULE_PLANS_PER_DAY)."""
+    def work():
+        kb = _kb()
+        made = kb.db.execute("SELECT COUNT(*) FROM sinyaller WHERE mod='kural' AND olusturma >= ?",
+                             (_since(24),)).fetchone()[0]
+        out = []
+        for c in cands:
+            if made >= RULE_PLANS_PER_DAY:
+                break
+            hit = {"sembol": c["sembol"], "tur": "anlik", "fiyat": c["ana"]["fiyat"]}
+            stats = kb.setup_stats(pump.setup_key(hit, c))
+            plan = pump.plan_from(hit, c, bool(market_data.futures_symbol(c["sembol"])), stats)
+            if not plan:
+                continue
+            plan["bitis"] = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat(timespec="seconds")
+            out.append(kb.signal(kb.add_signal(**plan)))
+            made += 1
+        return out
+    try:
+        sigs = await asyncio.to_thread(work)
+    except Exception:
+        log.exception("kural planı hatası")
+        return
+    for sig in sigs:
+        await broadcast(bot, "⚡ ANLIK FIRSAT (ücretsiz kural planı, düşük güven)")
+        await broadcast(bot, agent.signal_text(sig), entry_buttons(sig["id"]))
+
+
 async def instant_job(context: ContextTypes.DEFAULT_TYPE):
     """Sık ve ucuz kural taraması; yalnız çok güçlü adayları (günlük sınır dahilinde) Claude'a gönderir."""
     if _scan_lock.locked():
@@ -589,10 +659,13 @@ async def instant_job(context: ContextTypes.DEFAULT_TYPE):
                     continue
                 seen.add(c["sembol"])
                 fresh.append(c)
-            fresh = fresh[:min(2, max(0, _budget_left(kb)))]
-            if fresh:
-                log.info("anlık adaylar: %s", [(c["sembol"], c["yon"], c["puan"]) for c in fresh])
-                await analyze_candidates(context.bot, mode, cands=fresh, tetik="anlik")
+            budget = max(0, _budget_left(kb)) if claude_ok() else 0
+            if fresh and budget:
+                log.info("anlık adaylar: %s", [(c["sembol"], c["yon"], c["puan"]) for c in fresh[:2]])
+                if await analyze_candidates(context.bot, mode, cands=fresh[:min(2, budget)], tetik="anlik"):
+                    continue
+            if fresh and mode == "kisa":  # Claude yok/hak bitti: ücretsiz kural planı
+                await rule_plans(context.bot, fresh[:2])
     except Exception:
         log.exception("anlık tarama hatası")
 
@@ -729,6 +802,8 @@ async def track_job(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def learn_job(context: ContextTypes.DEFAULT_TYPE):
+    if not claude_ok():
+        return
     def work():
         kb = _kb()
         library.read_library(kb)
@@ -738,12 +813,15 @@ async def learn_job(context: ContextTypes.DEFAULT_TYPE):
         if n:
             for c in ALLOWED:
                 await context.bot.send_message(chat_id=c, text=f"🧠 {n} sonuçtan ders çıkardım ve kurallarımı güncelledim. /kurallar")
-    except Exception:
-        log.exception("öğrenme hatası")
+    except Exception as exc:
+        if is_credit_error(exc):
+            await mark_credit_out(context.bot)
+        else:
+            log.exception("öğrenme hatası")
 
 
 async def scan_job(context: ContextTypes.DEFAULT_TYPE):
-    if saver_on():
+    if saver_on() or not claude_ok():
         return
     try:
         await run_scan(context.bot, list(ALLOWED), context.job.data)

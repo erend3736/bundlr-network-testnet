@@ -299,9 +299,6 @@ def find_opportunities(kb: KnowledgeBase, mode: str = "orta", candidates: list[d
             if tetik == "haber" else "PUMP/DUMP: aşağıdaki coin birkaç dakikada sert hareket etti."
     if not_:
         kaynak += "\n" + not_
-    call_ts = now_iso()
-    for c in cands:
-        kb.log_analysis(c["sembol"], tetik, call_ts)
     compact = [
         {"sembol": c["sembol"], "yon": c.get("yon", "long"), "puan": c["puan"], "nedenler": c["nedenler"], "ust_trend": c["ust_trend"],
          cfg["ana"]: {k: c["ana"][k] for k in ("fiyat", "trend_rejimi", "ema", "rsi14", "macd", "atr_%",
@@ -325,6 +322,9 @@ def find_opportunities(kb: KnowledgeBase, mode: str = "orta", candidates: list[d
         **llm.common(effort="high"),
     )
     final = runner.until_done()
+    call_ts = now_iso()  # yalnız Claude gerçekten çalıştıysa günlük sayaca yaz
+    for c in cands:
+        kb.log_analysis(c["sembol"], tetik, call_ts)
     llm.check(final)
     report = llm.text_of(final)
     kb.add_note("rapor", report, baslik=f"Fırsat taraması {mode} {datetime.now(timezone.utc):%Y-%m-%d %H:%M}", kaynak=mode)

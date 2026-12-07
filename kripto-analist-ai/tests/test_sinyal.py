@@ -220,3 +220,13 @@ def test_rule_learning_from_results(tmp_path):
     assert st["n"] == 5 and st["ort_r"] < 0
     assert pump.plan_from(hit, cand, True, st) is None          # öğrendi: artık önermiyor
     assert kb.learned_summary()["kapanan_sinyal"] == 5
+
+
+def test_rule_plan_for_instant_candidate_and_credit_error():
+    from analist import pump
+    from analist.telegram_bot import is_credit_error
+    cand = {"yon": "short", "puan": 7, "nedenler": ["x"], "ana": {"fiyat": 10.0, "atr14": 0.1, "rsi14": 55}}
+    p = pump.plan_from({"sembol": "Y/USDT", "tur": "anlik", "fiyat": 10.0}, cand, True)
+    assert p["yon"] == "short" and p["kurulum"] == "kural|anlik|short|puan_guclu|rsi_normal"
+    assert is_credit_error(Exception("Your credit balance is too low to access the Anthropic API"))
+    assert not is_credit_error(Exception("timeout"))

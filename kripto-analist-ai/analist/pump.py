@@ -104,7 +104,7 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
     """
     from .agent import safe_leverage  # döngüsel içe aktarmayı önlemek için burada
 
-    yon = "long" if hit["tur"] == "pump" else "short"
+    yon = {"pump": "long", "dump": "short"}.get(hit["tur"], cand["yon"])
     if cand["yon"] != yon or cand["puan"] < RULE_MIN_SCORE:
         return None  # hareket var ama trend/momentum teyidi yok: plan verme
     if yon == "short" and not has_futures:
@@ -128,11 +128,12 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
         return None
     stop_pct = risk / mid * 100
     lev = min(RULE_MAX_LEV, safe_leverage(stop_pct)) if has_futures else 1.0
-    move = hit["degisim_5dk"] if hit["degisim_5dk"] is not None else hit["degisim_15dk"]
+    move = hit.get("degisim_5dk") if hit.get("degisim_5dk") is not None else hit.get("degisim_15dk")
+    what = f"{hit['tur']} %{move:+.1f}" if move is not None else f"{hit['tur']} {yon}"
     return {
         "sembol": hit["sembol"], "yon": yon, "kaldirac": lev, "mod": "kural", "zaman_dilimi": "5m",
         "olusturma_fiyati": price, "giris_alt": lo, "giris_ust": hi, "stop": stop, "hedef1": h1, "hedef2": h2,
         "guven": conf, "kurulum": setup_key(hit, cand),
-        "gerekce": (f"KURAL TABANLI (Claude incelemedi): {hit['tur']} %{move:+.1f}, kural puanı {cand['puan']} "
+        "gerekce": (f"KURAL TABANLI (Claude incelemedi): {what}, kural puanı {cand['puan']} "
                     f"({', '.join(cand['nedenler'][:3])}). Zirve kovalanmaz; {'geri çekilmede' if yon == 'long' else 'tepkide'} giriş. Tecrübe: {lesson}."),
     }
