@@ -47,6 +47,15 @@ INSTANT_THRESHOLD = float(os.getenv("ANALIST_ANLIK_ESIK", "6"))
 MAX_ANALYSES_DAY = int(os.getenv("ANALIST_MAX_ANALIZ_GUN", "12"))
 COOLDOWN_HOURS = 6  # aynı coini en fazla 6 saatte bir Claude'a inceletir
 
+# Tasarruf modu: Claude kredisini korur. Açıkken otomatik tam tarama ve haber yorumu kapanır,
+# anlık inceleme günde en fazla SAVER_MAX_DAY olur; yalnız pozisyonundaki coinle ilgili haber incelenir.
+SAVER_FILE = config.ROOT / "veri" / ".tasarruf"
+SAVER_MAX_DAY = 3
+
+
+def saver_on() -> bool:
+    return SAVER_FILE.exists()
+
 UPDATE_URL = ("https://raw.githubusercontent.com/erend3736/bundlr-network-testnet/"
               "claude/quirky-planck-4hqcys/kripto-analist-ai/kur.sh")
 UPDATE_LOG = "/var/log/kripto-guncelle.log"
@@ -71,6 +80,7 @@ YARDIM = """Kripto Analist AI 🤖
 /ogren — kapanan sinyallerden ders çıkar, kurallarını güncelle
 /kurallar — ajanın güncel çalışma kitabı (playbook)
 /istatistik — sinyal başarı oranı ve kâr/zarar (R)
+/tasarruf ac — Claude kredisini koru (az inceleme) · /tasarruf kapat
 /guncelle — yeni sürümü indir ve botu yeniden başlat
 /surum — çalışan sürüm
 /kimlik — Telegram kullanıcı kimliğiniz
@@ -412,9 +422,12 @@ async def news_job(context: ContextTypes.DEFAULT_TYPE):
     hot = news.breaking(new)
     if hot:
         try:
+            if saver_on():
+                raise RuntimeError("tasarruf modu")
             text = await asyncio.to_thread(agent.brief_news, hot)
         except Exception:  # kredi yoksa / hata olursa kısa başlık listesi
-            log.exception("haber yorumu hatası")
+            if not saver_on():
+                log.exception("haber yorumu hatası")
             text = "🚨 SON DAKİKA\n" + "\n".join(f"• {agent._short(it['baslik'], 90)}" for it in hot[:4])
         await broadcast(context.bot, text)
     if hot:
@@ -435,7 +448,7 @@ def _tradable_bases() -> set[str]:
 
 
 def _budget_left(kb: KnowledgeBase) -> int:
-    return MAX_ANALYSES_DAY - kb.analyses_since(_since(24))
+    return (SAVER_MAX_DAY if saver_on() else MAX_ANALYSES_DAY) - kb.analyses_since(_since(24))
 
 
 async def news_reaction(bot, items: list[dict]) -> None:
@@ -457,7 +470,7 @@ async def news_reaction(bot, items: list[dict]) -> None:
                              f"Kullanıcının {sym} için açık {s.get('yon', 'long').upper()} pozisyonu var (#{s['id']}, giriş "
                              f"{s.get('kullanici_giris')}, stop {s['stop_guncel']}). Yeni sinyal verme. Haberin pozisyona etkisini "
                              "değerlendir ve raporun İLK satırına açıkça 'KARAR: ŞİMDİ KAPAT' ya da 'KARAR: POZİSYONU KORU' yaz."))
-            elif not s and kb.analyses_since(_since(COOLDOWN_HOURS), sym) == 0:
+            elif not s and not saver_on() and kb.analyses_since(_since(COOLDOWN_HOURS), sym) == 0:
                 todo.append((sym, it["baslik"], f"Tetikleyen haber: {it['baslik']} ({it['url']})"))
     seen = set()
     for sym, title, note in todo[:3]:
@@ -520,6 +533,30 @@ def _version() -> str:
                               timeout=10).stdout.strip() or "bilinmiyor"
     except Exception:
         return "bilinmiyor"
+
+
+@guarded
+async def tasarruf(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    arg = (context.args[0].lower() if context.args else "")
+    if arg in ("ac", "aç", "acik", "on"):
+        SAVER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SAVER_FILE.touch()
+    elif arg in ("kapat", "kapali", "off"):
+        SAVER_FILE.unlink(missing_ok=True)
+    kb = _kb()
+    used = kb.analyses_since(_since(24))
+    if saver_on():
+        text = (f"💰 Tasarruf modu AÇIK.\n"
+                f"• Anlık fırsat incelemesi: günde en fazla {SAVER_MAX_DAY} (son 24 saatte {used})\n"
+                "• 4 saatlik otomatik tam tarama: kapalı\n"
+                "• Haberler: yorumsuz kısa başlık (ücretsiz)\n"
+                "• Pozisyonundaki coinle ilgili haber: yine incelenir\n"
+                "• Fiyat takibi, GİR / SAT / STOP mesajları: aynen çalışır (ücretsiz)\n"
+                "Kapatmak için: /tasarruf kapat")
+    else:
+        text = (f"Tasarruf modu KAPALI. Günde en fazla {MAX_ANALYSES_DAY} anlık inceleme (son 24 saatte {used}), "
+                "otomatik tarama ve haber yorumu açık.\nAçmak için: /tasarruf ac")
+    await update.message.reply_text(text)
 
 
 @guarded
@@ -589,6 +626,8 @@ async def learn_job(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def scan_job(context: ContextTypes.DEFAULT_TYPE):
+    if saver_on():
+        return
     try:
         await run_scan(context.bot, list(ALLOWED), context.job.data)
     except Exception as exc:
@@ -622,6 +661,7 @@ def main() -> None:
     app.add_handler(CommandHandler("kimlik", kimlik))
     app.add_handler(CommandHandler("guncelle", guncelle))
     app.add_handler(CommandHandler("surum", surum))
+    app.add_handler(CommandHandler("tasarruf", tasarruf))
     app.add_handler(CommandHandler("guncelleme_log", guncelleme_log))
     app.add_handler(CommandHandler("analiz", analiz, block=False))
     app.add_handler(CommandHandler("firsat", firsat, block=False))
