@@ -75,3 +75,41 @@ def virtual_line(kb, sid: int) -> str:
         return ""
     return (f"\n💰 Sanal kasa: bu işlem {t['kar']:+.2f}$ (teminat {t['teminat']:.0f}$) → "
             f"kasa {sim['kasa']:.2f}$ ({sim['kar_%']:+.1f}%) · /sanal")
+
+
+def _size(s: dict, balance: float) -> tuple[float, float]:
+    from .agent import margin_for
+
+    sp, lev = stop_pct(s), float(s.get("kaldirac") or 1)
+    return (margin_for(sp, lev, balance) * lev, sp) if sp > 0 else (0.0, 0.0)
+
+
+def open_pnl(s: dict, balance: float, price: float | None) -> dict:
+    """Açık işlem: Hedef 1'de cebe konan yarı ve şu an kapatılsa toplam kâr/zarar ($)."""
+    from . import tracker
+
+    size, sp = _size(s, balance)
+    short = s.get("yon") == "short"
+    m = tracker._mirror(s) if short else s
+    out = {"cebe": None, "simdi": None}
+    if not size or m.get("giris_fiyati") is None:
+        return out
+    risk = m["giris_fiyati"] - m["stop"]
+    if s.get("tp1_vuruldu") and risk > 0:
+        r_half = 0.5 * (m["hedef1"] - m["giris_fiyati"]) / risk
+        out["cebe"] = round(size * r_half * sp / 100 - size * FEE_ROUND_TRIP / 2, 2)
+    if price:
+        r_now = tracker.r_multiple(m, -price if short else price)
+        out["simdi"] = round(size * r_now * sp / 100 - size * FEE_ROUND_TRIP, 2)
+    return out
+
+
+def open_line(kb, s: dict, price: float | None) -> str:
+    bal = simulate(closed_rows(kb), start_balance(kb))["kasa"]
+    o = open_pnl(s, bal, price)
+    parts = []
+    if o["cebe"] is not None:
+        parts.append(f"yarısından cebe konan {o['cebe']:+.2f}$")
+    if o["simdi"] is not None:
+        parts.append(f"şimdi kapatsan toplam {o['simdi']:+.2f}$")
+    return f"#{s['id']} {s['sembol']}: " + (" · ".join(parts) if parts else "henüz girişte")

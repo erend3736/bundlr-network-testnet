@@ -80,3 +80,13 @@ def test_virtual_portfolio(tmp_path):
     assert "Sanal kasa" in portfolio.virtual_line(kb, 2)
     kb.set_setting(portfolio.START_KEY, "500")
     assert portfolio.start_balance(kb) == 500
+
+
+def test_open_pnl_short_half():
+    from analist import portfolio
+    s = dict(id=2, sembol="INJ/USDT", yon="short", durum="aktif", giris_alt=5.19, giris_ust=5.21,
+             giris_fiyati=5.202, stop=5.27, stop_guncel=5.202, hedef1=5.1636, hedef2=5.1201,
+             tp1_vuruldu=1, kaldirac=2)
+    o = portfolio.open_pnl(s, 100, 5.15)
+    assert o["cebe"] > 0 and o["simdi"] > o["cebe"]
+    assert portfolio.open_pnl(s | {"tp1_vuruldu": 0}, 100, None)["cebe"] is None

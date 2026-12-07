@@ -371,10 +371,13 @@ def mark_entered(sid: int, price: float | None = None) -> str:
 
 def half_closed(sid: int) -> str:
     """Hedef 1'de yarısını kapattı: kalan yarı takipte (hesap zaten yarı kapanmış gibi yapılıyor)."""
-    s = _kb().signal(sid)
+    kb = _kb()
+    s = kb.signal(sid)
     if not s or s["durum"] != "aktif":
         return f"#{sid} zaten kapalı."
-    return (f"👍 Yarısı cebinde. #{sid} {s['sembol']} kalan yarı takipte.\n"
+    o = portfolio.open_pnl(s, portfolio.simulate(portfolio.closed_rows(kb), portfolio.start_balance(kb))["kasa"], None)
+    cebe = f"💰 Sanal kasa: yarısından {o['cebe']:+.2f}$ cebe kondu (işlem bitince kasaya eklenir)\n" if o["cebe"] is not None else ""
+    return (f"👍 Yarısı cebinde. #{sid} {s['sembol']} kalan yarı takipte.\n{cebe}"
             f"🛑 Stop artık girişte: {tracker.fmt(s['stop_guncel'])} (zarar etmez, en kötü başa baş)\n"
             f"🎯 Hedef 2: {tracker.fmt(s['hedef2'])} · Gelince 'ŞİMDİ KAPAT' yazacağım.")
 
@@ -741,7 +744,13 @@ async def sanal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines += block("👤 'Girdim' dediğin işlemler", mine)
     lines += [""] + block("🤖 Botun bütün sinyallerine girseydin", allb)
     if open_mine:
-        lines.append(f"\n⏳ Açık pozisyonun: " + ", ".join(f"#{s['id']} {s['sembol']}" for s in open_mine))
+        lines.append("\n⏳ Açık pozisyonların (kapanınca kasaya eklenir):")
+        for s in open_mine:
+            try:
+                price = await asyncio.to_thread(market_data.last_price, s["sembol"])
+            except Exception:
+                price = None
+            lines.append("• " + portfolio.open_line(kb, s, price))
     lines.append("\nHesap: botun önerdiği teminat ve kaldıraç, %0,1 komisyon dahil. Başlangıcı değiştir: /sanal 500")
     await update.message.reply_text("\n".join(lines))
 
