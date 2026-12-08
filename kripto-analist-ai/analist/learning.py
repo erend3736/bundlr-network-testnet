@@ -56,11 +56,23 @@ class HataDersi(BaseModel):
     guven_ayari: str = Field(description="Benzer durumda güven nasıl ayarlanmalı")
 
 
+PLAYBOOK_KEY = "playbook_son_guncelleme"
+PLAYBOOK_MIN_HOURS = 24      # kural defteri en fazla günde bir yeniden yazılır (kredi tasarrufu)
+LESSON_MODEL = config.BOOK_MODEL  # tek tek işlem dersleri ucuz modelle çıkarılır
+
+
 def learn_all(kb: KnowledgeBase) -> int:
-    """Tahminleri puanla + kapanan sinyallerden ders çıkar; yeni ders varsa playbook'u güncelle."""
+    """Tahminleri puanla + kapanan sinyallerden ders çıkar; yeterince yeni ders varsa (günde en fazla bir)
+    playbook'u güncelle. Ücretsiz kural işlemleri Claude'a sorulmaz: onlar istatistikle öğrenilir."""
     n = evaluate_due(kb) + learn_from_signals(kb)
-    if n:
-        update_playbook(kb)
+    pending = int(kb.setting("playbook_bekleyen_ders") or 0) + n
+    kb.set_setting("playbook_bekleyen_ders", str(pending))
+    last = kb.setting_time(PLAYBOOK_KEY)
+    fresh = last and datetime.fromisoformat(last) > datetime.now(timezone.utc) - timedelta(hours=PLAYBOOK_MIN_HOURS)
+    if pending >= 3 and not fresh:
+        if update_playbook(kb):
+            kb.set_setting(PLAYBOOK_KEY, now_iso())
+            kb.set_setting("playbook_bekleyen_ders", "0")
     return n
 
 
@@ -82,7 +94,7 @@ def evaluate_due(kb: KnowledgeBase) -> int:
                 ),
             }],
             output_format=HataDersi,
-            **llm.common(effort="medium"),
+            **llm.common(effort="low", model=LESSON_MODEL),
         )
         llm.check(resp)
         h: HataDersi = resp.parsed_output
@@ -99,6 +111,10 @@ def evaluate_due(kb: KnowledgeBase) -> int:
 
 def learn_from_signals(kb: KnowledgeBase) -> int:
     """Kapanan (girilmiş) sinyallerin her birinden ders çıkar."""
+    # Ücretsiz kural planları (kullanıcı girmediyse) Claude'a sorulmaz: istatistikle öğrenilir (pump.judge, backtest)
+    kb.db.execute("UPDATE sinyaller SET ders_alindi=1 WHERE durum='kapandi' AND ders_alindi=0 AND mod='kural' "
+                  "AND COALESCE(kullanici,'') != 'girdi'")
+    kb.db.commit()
     rows = [dict(r) for r in kb.db.execute(
         "SELECT * FROM sinyaller WHERE durum='kapandi' AND ders_alindi=0 ORDER BY id")]
     for sig in rows:
@@ -122,7 +138,7 @@ def learn_from_signals(kb: KnowledgeBase) -> int:
                 + json.dumps(detail, ensure_ascii=False)
             )}],
             output_format=HataDersi,
-            **llm.common(effort="medium"),
+            **llm.common(effort="low", model=LESSON_MODEL),
         )
         llm.check(resp)
         h: HataDersi = resp.parsed_output
@@ -230,7 +246,7 @@ def update_playbook(kb: KnowledgeBase, from_books: bool = False) -> bool:
         + "\n".join(_lesson_line(r) for r in books)
     )
     resp = llm.client().beta.messages.create(
-        max_tokens=8000, messages=[{"role": "user", "content": prompt}], **llm.common(effort="high")
+        max_tokens=8000, messages=[{"role": "user", "content": prompt}], **llm.common(effort="medium")
     )
     llm.check(resp)
     surum = kb.save_playbook(llm.text_of(resp))
@@ -259,6 +275,7 @@ class KuralAyarlari(BaseModel):
 
 
 TUNE_KEY = "kural_ayar_claude"
+TUNE_HOURS = 7 * 24  # haftada bir (günlük ayarı ücretsiz geçmiş veri denemesi yapıyor)
 MAX_STEP = 0.25  # bir seferde bir ayar, izin verilen aralığın en fazla %25'i kadar değişebilir
 
 
@@ -268,7 +285,7 @@ def tune_rule_params(kb: KnowledgeBase, force: bool = False) -> str | None:
     from . import rule_params as rp
 
     last = kb.setting_time(TUNE_KEY)
-    if not force and last and datetime.fromisoformat(last) > datetime.now(timezone.utc) - timedelta(hours=24):
+    if not force and last and datetime.fromisoformat(last) > datetime.now(timezone.utc) - timedelta(hours=TUNE_HOURS):
         return None
     cur = rp.load(kb)
     trials = [dict(r) for r in kb.db.execute(

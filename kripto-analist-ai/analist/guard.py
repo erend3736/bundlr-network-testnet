@@ -72,13 +72,16 @@ def blocked_hours(kb: KnowledgeBase) -> list[int]:
 
 
 def check(kb: KnowledgeBase, symbol: str, yon: str, now: datetime | None = None,
-          btc_1h: float | None = None, use_btc: bool = True) -> str | None:
-    """Otomatik sinyal verilmemesi için bir neden varsa onu (kısa Türkçe) döndürür; yoksa None."""
+          btc_1h: float | None = None, use_btc: bool = True, mode: str = "kisa") -> str | None:
+    """Otomatik sinyal verilmemesi için bir neden varsa onu (kısa Türkçe) döndürür; yoksa None.
+    Saat ve BTC filtresi yalnız kısa vadede uygulanır (uzun işlemde 1 saatlik BTC hareketi belirleyici değil)."""
     now = now or datetime.now(timezone.utc)
     b = brake(kb, now)
     if b:
         return (f"kayıp freni açık (art arda {b['seri']} zarar), "
                 f"{(b['bitis'] + timedelta(hours=3)).strftime('%H:%M')}'e kadar mola")
+    if mode != "kisa":
+        return None
     hour_tr = (now + timedelta(hours=3)).hour
     if hour_tr // 4 in blocked_hours(kb):
         a = (hour_tr // 4) * 4

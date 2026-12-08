@@ -107,7 +107,8 @@ def judge(stats: dict | None) -> tuple[bool, float, str]:
 
 
 def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = None,
-              params: dict | None = None, why: list | None = None) -> dict | None:
+              params: dict | None = None, why: list | None = None, tf: str = "5m",
+              min_puan: float | None = None) -> dict | None:
     """Claude'suz, kural tabanlı plan: zirveyi kovalamak yerine geri çekilmede/tepkide giriş.
 
     params: botun öğrendiği ayarlar (rule_params); stop yöntemi, mesafeler, hedefler, filtreler.
@@ -121,9 +122,10 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
 
     p = params or DEFAULTS
     yon = {"pump": "long", "dump": "short"}.get(hit["tur"], cand["yon"])
-    if cand["yon"] != yon or cand["puan"] < p["min_puan"]:
+    need = p["min_puan"] if min_puan is None else min_puan
+    if cand["yon"] != yon or cand["puan"] < need:
         why.append(f"{'LONG' if cand['yon'] == 'long' else 'SHORT'} puanı {cand['puan']:g}, "
-                   f"en az {p['min_puan']:g} istiyorum (grafikler yeterince aynı yönü göstermiyor)")
+                   f"en az {need:g} istiyorum (grafikler yeterince aynı yönü göstermiyor)")
         return None  # hareket var ama trend/momentum teyidi yok: plan verme
     if yon == "short" and not has_futures:
         why.append("vadeli (futures) piyasası yok, short açılamaz")
@@ -172,7 +174,7 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
     move = hit.get("degisim_5dk") if hit.get("degisim_5dk") is not None else hit.get("degisim_15dk")
     what = f"{hit['tur']} %{move:+.1f}" if move is not None else f"{hit['tur']} {yon}"
     return {
-        "sembol": hit["sembol"], "yon": yon, "kaldirac": lev, "mod": "kural", "zaman_dilimi": "5m",
+        "sembol": hit["sembol"], "yon": yon, "kaldirac": lev, "mod": "kural", "zaman_dilimi": tf,
         "olusturma_fiyati": price, "giris_alt": lo, "giris_ust": hi, "stop": stop, "hedef1": h1, "hedef2": h2,
         "guven": conf, "kurulum": setup_key(hit, cand), "_sure_saat": p["sure_saat"],
         "gerekce": (f"KURAL TABANLI (Claude incelemedi): {what}, kural puanı {cand['puan']} "

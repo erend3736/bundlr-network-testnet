@@ -103,10 +103,25 @@ def test_learn_with_prepared_data(tmp_path):
     ind = backtest.indicators(df5, df1h)
     ind["btc_1s"] = 0.0
     data = {"X/USDT": {"df": df5, "ind": ind, "lv": backtest._levels(df5)}}
-    text = backtest.learn(kb, data=data, force=True)
-    assert text and "Geçmiş veride deneme" in text
-    assert backtest.learn(kb, data=data) is None                      # günde bir
+    text = backtest.learn(kb, data=data, force=True, modes=("kisa",))
+    assert text and "Geçmiş veride deneme" in text and "komisyon" in text
+    assert backtest.learn(kb, data=data, modes=("kisa",)) is None     # günde bir
     assert kb.setting(backtest.SUMMARY_KEY)
+
+
+def test_fee_lowers_r_and_modes():
+    assert backtest.net_r(1.0, 2.0) == 0.95 and backtest.net_r(-1.0, 1.0) == -1.1
+    # orta vade: 1 saatlik ana grafik, 4 saatlik üst grafik
+    big, _ = _synthetic(n=6000, seed=6)
+    h1 = big.resample("1h").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    h4 = big.resample("4h").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    ind = backtest.indicators(h1, h4, "4h")
+    data = {"X/USDT": {"df": h1, "ind": ind, "lv": backtest._levels(h1)}}
+    p = rule_params.defaults("orta") | {"min_puan": 3}
+    for t in backtest.run(data, p, "orta"):
+        assert t["kurulum"].startswith("kural|orta|")
+    assert rule_params.defaults("uzun")["sure_saat"] > rule_params.defaults("orta")["sure_saat"] > 3
+    assert rule_params.clamp({"sure_saat": 1}, "uzun")["sure_saat"] == 72
 
 
 def test_weekly_report(tmp_path):
@@ -117,3 +132,24 @@ def test_weekly_report(tmp_path):
     txt = report.weekly(kb)
     assert "HAFTALIK KARNE" in txt and "2 işlem" in txt
     assert report._setup_name("kural|cekilme|long|puan_orta|rsi_normal") == "geri çekilme LONG"
+
+
+def test_dip_buy_after_bad_news(tmp_path, monkeypatch):
+    from analist import market_data, scanner
+    kb = KnowledgeBase(tmp_path / "d.db")
+    assert watch.add_dip(kb, "ABC/USDT", 10.0, "ABC hacked")
+    assert not watch.add_dip(kb, "ABC/USDT", 10.0, "again")                # aynı coin için tek takip
+    assert watch.add_news(kb, "ABC/USDT", "short", "ABC hacked")           # short takibi ayrı tutulur
+    turned = {"rsi14": 33, "rsi14_onceki": 27, "macd": {"histogram": -0.1, "histogram_onceki": -0.3},
+              "degisim_%": {"1": 0.4, "7": 0.2}, "fiyat": 9.5, "atr14": 0.08, "seviyeler": {}}
+    falling = dict(turned, rsi14=25, rsi14_onceki=27)
+    assert watch.dip_turned(turned) is None and "düşüyor" in watch.dip_turned(falling)
+    monkeypatch.setattr(market_data, "futures_symbol", lambda s: s + ":USDT")
+    monkeypatch.setattr(guard, "btc_change_1h", lambda: 0.0)
+    cand = {"sembol": "ABC/USDT", "yon": "long", "puan": -2, "nedenler": ["üst zaman dilimi düşüşte"], "ana": turned}
+    monkeypatch.setattr(scanner, "scan", lambda *a, **k: [cand])
+    watch._last_eval.clear()
+    assert [e for e in watch.check(kb, {"ABC/USDT": 9.9}) if e["tur"] == "dip"] == []   # %1 düşüş: yetmez
+    watch._last_eval.clear()
+    evs = [e for e in watch.check(kb, {"ABC/USDT": 9.5}) if e["tur"] == "dip"]           # %5 düşüş + dönüş
+    assert evs and evs[0]["sig"]["yon"] == "long" and evs[0]["sig"]["kurulum"].startswith("kural|dip|long")

@@ -44,13 +44,44 @@ BOUNDS = {
 METHODS = {"atr", "yapi"}
 KEY = "kural_parametreleri"
 
+# Vadeye göre başlangıç ayarları ve sınırlar (kisa: 5 dk grafik, orta: 1 saatlik, uzun: günlük).
+# Her vadenin ayarı ayrı öğrenilir; kisa'nın anahtarı eski sürümlerle uyumlu kalır.
+MODES = ("kisa", "orta", "uzun")
+MODE_DEFAULTS = {
+    "kisa": {},
+    "orta": {"stop_atr": 2.0, "min_stop_pct": 1.5, "max_stop_pct": 8.0, "giris_yakin_atr": 0.3,
+             "giris_uzak_atr": 1.0, "sure_saat": 48.0, "max_kaldirac": 2.0},
+    "uzun": {"stop_atr": 2.0, "min_stop_pct": 4.0, "max_stop_pct": 20.0, "giris_yakin_atr": 0.2,
+             "giris_uzak_atr": 0.8, "sure_saat": 336.0, "max_kaldirac": 1.0},
+}
+MODE_BOUNDS = {
+    "kisa": {},
+    "orta": {"min_stop_pct": (0.8, 5.0), "max_stop_pct": (3.0, 12.0), "sure_saat": (12.0, 120.0)},
+    "uzun": {"min_stop_pct": (2.0, 10.0), "max_stop_pct": (8.0, 30.0), "sure_saat": (72.0, 720.0),
+             "max_kaldirac": (1.0, 2.0)},
+}
+TIMEFRAME = {"kisa": "5m", "orta": "1h", "uzun": "1d"}
+MODE_NAME = {"kisa": "kısa (1-6 saat)", "orta": "orta (1-5 gün)", "uzun": "uzun (1-4 hafta)"}
+
+
+def defaults(mode: str = "kisa") -> dict:
+    return DEFAULTS | MODE_DEFAULTS.get(mode, {})
+
+
+def bounds(mode: str = "kisa") -> dict:
+    return BOUNDS | MODE_BOUNDS.get(mode, {})
+
+
+def key(mode: str = "kisa") -> str:
+    return KEY if mode == "kisa" else f"{KEY}_{mode}"
+
 ERKEN_STOP_ORANI_GENISLET = 0.5   # stop'ların yarısından fazlası sonradan hedefe gittiyse stop dar
 ERKEN_STOP_ORANI_DARALT = 0.15
 MIN_REVIEWED = 5
 
 
-def clamp(p: dict) -> dict:
-    out = dict(DEFAULTS)
+def clamp(p: dict, mode: str = "kisa") -> dict:
+    out, bd = defaults(mode), bounds(mode)
     for k, v in (p or {}).items():
         if k not in DEFAULTS:
             continue
@@ -61,29 +92,31 @@ def clamp(p: dict) -> dict:
             v = float(v)
         except (TypeError, ValueError):
             continue
-        lo, hi = BOUNDS[k]
+        lo, hi = bd[k]
         out[k] = round(min(hi, max(lo, v)), 3)
     if out["giris_uzak_atr"] <= out["giris_yakin_atr"]:
-        out["giris_uzak_atr"] = min(BOUNDS["giris_uzak_atr"][1], out["giris_yakin_atr"] + 0.5)
+        out["giris_uzak_atr"] = min(bd["giris_uzak_atr"][1], out["giris_yakin_atr"] + 0.5)
     if out["hedef2_r"] <= out["hedef1_r"]:
-        out["hedef2_r"] = min(BOUNDS["hedef2_r"][1], out["hedef1_r"] + 0.8)
+        out["hedef2_r"] = min(bd["hedef2_r"][1], out["hedef1_r"] + 0.8)
     if out["max_stop_pct"] <= out["min_stop_pct"]:
-        out["max_stop_pct"] = min(BOUNDS["max_stop_pct"][1], out["min_stop_pct"] * 2)
+        out["max_stop_pct"] = min(bd["max_stop_pct"][1], out["min_stop_pct"] * 2)
     return out
 
 
-def load(kb: KnowledgeBase) -> dict:
-    raw = kb.setting(KEY)
-    return clamp(json.loads(raw)) if raw else dict(DEFAULTS)
+def load(kb: KnowledgeBase, mode: str = "kisa") -> dict:
+    raw = kb.setting(key(mode))
+    return clamp(json.loads(raw), mode) if raw else defaults(mode)
 
 
-def save(kb: KnowledgeBase, params: dict, why: str, source: str) -> dict:
+def save(kb: KnowledgeBase, params: dict, why: str, source: str, mode: str = "kisa") -> dict:
     """Ayarları kaydeder ve değişikliği (nedeniyle) tecrübe defterine yazar."""
-    old, new = load(kb), clamp(params)
-    kb.set_setting(KEY, json.dumps(new, ensure_ascii=False))
+    old, new = load(kb, mode), clamp(params, mode)
+    kb.set_setting(key(mode), json.dumps(new, ensure_ascii=False))
     diff = describe_changes(old, new)
     if diff:
-        kb.add_note("ayar_degisikligi", f"{diff}\nNeden: {why}", baslik=f"Kural ayarları ({source})", kaynak=source)
+        label = "" if mode == "kisa" else f" · {MODE_NAME[mode]}"
+        kb.add_note("ayar_degisikligi", f"{diff}\nNeden: {why}", baslik=f"Kural ayarları ({source}{label})",
+                    kaynak=source)
     return new
 
 

@@ -6,8 +6,9 @@ from datetime import datetime, timedelta, timezone
 from . import portfolio, stats
 from .knowledge import KnowledgeBase
 
-KURULUM_ADI = {"anlik": "anlık kural", "pump": "pump", "dump": "dump", "cekilme": "geri çekilme",
-               "haber": "haber + teyit"}
+KURULUM_ADI = {"anlik": "kısa vade kural", "pump": "pump", "dump": "dump", "cekilme": "geri çekilme",
+               "haber": "haber + teyit", "dip": "haber sonrası dipten alım", "orta": "orta vade kural",
+               "uzun": "uzun vade kural"}
 
 
 def _setup_name(k: str | None) -> str:

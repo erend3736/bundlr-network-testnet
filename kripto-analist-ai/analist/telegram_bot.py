@@ -55,7 +55,7 @@ COOLDOWN_HOURS = 6  # aynı coini en fazla 6 saatte bir Claude'a inceletir
 # Tasarruf modu: Claude kredisini korur. Açıkken otomatik tam tarama ve haber yorumu kapanır,
 # anlık inceleme günde en fazla SAVER_MAX_DAY olur; yalnız pozisyonundaki coinle ilgili haber incelenir.
 SAVER_FILE = config.ROOT / "veri" / ".tasarruf"
-SAVER_MAX_DAY = 3
+SAVER_MAX_DAY = 0  # tasarrufta otomatik Claude incelemesi yok: işi ücretsiz kurallar yapar
 
 
 def saver_on() -> bool:
@@ -113,7 +113,7 @@ YARDIM = """Kripto Analist AI 🤖
 /ogrendiklerim — kaç kitap okudu, kaç denemeden ders çıkardı, hangi kurulumlar kazandırıyor
 /kurallar — ajanın güncel çalışma kitabı (playbook)
 /istatistik — sinyal başarı oranı ve kâr/zarar (R)
-/tasarruf ac — Claude kredisini koru (az inceleme) · /tasarruf kapat
+/tasarruf ac — Claude kredisini koru (otomatik işler ücretsiz kurallarla) · /tasarruf kapat
 /guncelle — yeni sürümü indir ve botu yeniden başlat
 /surum — çalışan sürüm
 /kimlik — Telegram kullanıcı kimliğiniz
@@ -129,10 +129,13 @@ YARDIM = """Kripto Analist AI 🤖
 📰 {kaynak} haber kaynağını {haber_dk} dakikada bir tarar; önemli bir gelişme olursa SON DAKİKA bildirimi atar.
    Haberde bir coin geçerse o coini haber + grafikle birlikte inceler; o coinde pozisyonunuz varsa uyarır.
    Kötü/iyi haberde 2 saat izler: grafik de teyit ederse SHORT/LONG planı verir (haber tek başına yetmez).
+🛒 Kötü haberde aşırı düşüş olursa satış baskısının bittiğini grafikte görünce dipten LONG planı verir.
 👀 Fırlayan coini kovalamaz: geri çekilmeyi bekler, grafik teyit ederse plan verir.
+🆓 Ücretsiz planlar 3 vadede: kısa (1-6 saat), orta (1-5 gün), uzun (1-4 hafta). Geçmiş veride
+   komisyon dahil zarar ettiren vadede kendiliğinden plan vermeyi bırakır.
 🧯 Korumalar: art arda 3 zararda 12 saat mola · BTC sert düşerken long, yükselirken short yok ·
    geçmiş veride anlamlı biçimde zarar ettiren saatlerde işlem yok.
-📼 Her gün kurallarını son 2 haftanın gerçek fiyatlarında dener; olasılıkla öğrenir (1-2 sonuçla karar vermez).
+📼 Her gün kurallarını gerçek geçmiş fiyatlarda (komisyon dahil) dener; olasılıkla öğrenir (1-2 sonuçla karar vermez).
 
 Yatırım tavsiyesi değildir."""
 
@@ -557,8 +560,9 @@ async def news_reaction(bot, items: list[dict]) -> None:
                 todo.append((sym, it["baslik"], f"Tetikleyen haber: {it['baslik']} ({it['url']})"))
     seen = set()
     for sym, title, note in todo[:3]:
-        if sym in seen or _budget_left(kb) <= 0 or not claude_ok() or guard.brake(kb):
-            continue
+        position = note.startswith("Kullanıcının")
+        if sym in seen or not claude_ok() or (not position and (_budget_left(kb) <= 0 or guard.brake(kb))):
+            continue  # açık pozisyonu ilgilendiren haber her zaman incelenir (nadir ve önemli)
         if await analyze_candidates(bot, mode, sym_list=[sym], tetik="haber", not_=note):
             seen.add(sym)
     # Claude'un incelemediği haberler: ücretsiz "haber + teknik teyit" takibi
@@ -575,12 +579,19 @@ async def news_reaction(bot, items: list[dict]) -> None:
                 continue
             if yon == "short" and not await asyncio.to_thread(market_data.futures_symbol, sym):
                 continue
-            if await asyncio.to_thread(lambda s=sym, y=yon, b=it["baslik"]: watch.add_news(_kb(), s, y, b)):
+            added = await asyncio.to_thread(lambda s=sym, y=yon, b=it["baslik"]: watch.add_news(_kb(), s, y, b))
+            dip = mood == "kotu" and await asyncio.to_thread(
+                lambda s=sym, b=it["baslik"]: watch.add_dip(_kb(), s, pump.last_prices.get(s), b))
+            if added or dip:
                 seen.add(sym)
                 word = "kötü" if mood == "kotu" else "iyi"
+                plan = (f"grafik de {'düşüşü' if yon == 'short' else 'yükselişi'} teyit ederse {yon.upper()} "
+                        "planı vereceğim (2 saat)")
+                if dip:
+                    plan += ("; fiyat aşırı düşer ve satış baskısı biterse dipten LONG planı da "
+                             "vereceğim (6 saat)")
                 await broadcast(bot, f"👀 {sym} için {word} haber: {agent._short(it['baslik'], 100)}\n"
-                                     f"Haberin etkisi olasılık; grafik de {'düşüşü' if yon == 'short' else 'yükselişi'} "
-                                     f"teyit ederse {yon.upper()} planı vereceğim (2 saat izliyorum).")
+                                     f"Haberin etkisi bir olasılık: {plan}.")
 
 
 async def analyze_candidates(bot, mode: str, cands: list[dict] | None = None, sym_list: list[str] | None = None,
@@ -633,6 +644,10 @@ async def watch_events(bot) -> None:
                 await broadcast(bot, f"👀 {w['sembol']} geri çekilme bölgesine geldi ama teyit yok: {e['neden']}. "
                                      "Vazgeçtim, girme.")
                 continue
+        elif e["tur"] == "dip":
+            await broadcast(bot, f"🛒 DİPTEN ALIM — {w['sembol']} kötü haberden sonra %{abs(e['dusus']):g} düştü ve "
+                                 "satış baskısı bitti gibi (RSI dipten dönüyor, MACD yukarı, son mum yeşil) → LONG planı:\n"
+                                 f"Haber: {agent._short(w['neden'], 120)}")
         else:
             await broadcast(bot, f"📰➕📊 {w['sembol']} haberi grafikte de teyit edildi → {side} planı:\n"
                                  f"Haber: {agent._short(w['neden'], 120)}")
@@ -725,27 +740,36 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
 
 
 RULE_PLANS_PER_DAY = int(os.getenv("ANALIST_KURAL_PLAN_GUN", "6"))
+RULE_PLANS_LIMIT = {"kisa": RULE_PLANS_PER_DAY, "orta": 3, "uzun": 2}  # vadeye göre günlük ücretsiz plan sınırı
+RULE_TUR = {"kisa": "anlik", "orta": "orta", "uzun": "uzun"}
 
 
-async def rule_plans(bot, cands: list[dict]) -> None:
-    """Claude'suz kısa süreli planlar (günde en fazla RULE_PLANS_PER_DAY)."""
+async def rule_plans(bot, cands: list[dict], mode: str = "kisa") -> None:
+    """Claude'suz planlar (vadeye göre günlük sınırla). Geçmiş veride bu vade zarar ettiriyorsa plan yok."""
     def work():
         kb = _kb()
-        made = kb.db.execute("SELECT COUNT(*) FROM sinyaller WHERE mod='kural' AND olusturma >= ?",
-                             (_since(24),)).fetchone()[0]
+        if not backtest.mode_ok(kb, mode):
+            return []
+        tur = RULE_TUR[mode]
+        made = kb.db.execute("SELECT COUNT(*) FROM sinyaller WHERE kurulum LIKE ? AND olusturma >= ?",
+                             (f"kural|{tur}|%", _since(24))).fetchone()[0]
+        params = rule_params.load(kb, mode)
+        open_syms = {s["sembol"] for s in kb.open_signals()}
         out = []
         for c in cands:
-            if made >= RULE_PLANS_PER_DAY:
+            if made >= RULE_PLANS_LIMIT[mode]:
                 break
-            if guard.check(kb, c["sembol"], c["yon"]):
+            if c["sembol"] in open_syms or guard.check(kb, c["sembol"], c["yon"], mode=mode):
                 continue
-            hit = {"sembol": c["sembol"], "tur": "anlik", "fiyat": c["ana"]["fiyat"]}
+            hit = {"sembol": c["sembol"], "tur": tur, "fiyat": c["ana"]["fiyat"]}
             stats = kb.setup_stats(pump.setup_key(hit, c))
-            plan = pump.plan_from(hit, c, bool(market_data.futures_symbol(c["sembol"])), stats, rule_params.load(kb))
+            plan = pump.plan_from(hit, c, bool(market_data.futures_symbol(c["sembol"])), stats, params,
+                                  tf=rule_params.TIMEFRAME[mode])
             if not plan:
                 continue
             plan["bitis"] = (datetime.now(timezone.utc) + timedelta(hours=plan.pop("_sure_saat"))).isoformat(timespec="seconds")
             out.append(kb.signal(kb.add_signal(**plan)))
+            open_syms.add(c["sembol"])
             made += 1
         return out
     try:
@@ -753,9 +777,20 @@ async def rule_plans(bot, cands: list[dict]) -> None:
     except Exception:
         log.exception("kural planı hatası")
         return
+    head = {"kisa": "⚡ KISA VADE FIRSAT", "orta": "📊 ORTA VADE FIRSAT (1-5 gün)",
+            "uzun": "🗓 UZUN VADE FIRSAT (1-4 hafta)"}[mode]
     for sig in sigs:
-        await broadcast(bot, "⚡ ANLIK FIRSAT (ücretsiz kural planı, düşük güven)")
+        await broadcast(bot, f"{head} — ücretsiz kural planı (Claude incelemedi)")
         await broadcast(bot, agent.signal_text(sig), entry_buttons(sig["id"]))
+
+
+async def slow_rule_job(context: ContextTypes.DEFAULT_TYPE):
+    """Uzun vade (günlük grafik) ücretsiz tarama: 6 saatte bir."""
+    try:
+        cands = await asyncio.to_thread(lambda: scanner.scan("uzun", top=6, min_score=INSTANT_THRESHOLD))
+        await rule_plans(context.bot, cands, "uzun")
+    except Exception:
+        log.exception("uzun vade kural taraması hatası")
 
 
 async def instant_job(context: ContextTypes.DEFAULT_TYPE):
@@ -773,7 +808,7 @@ async def instant_job(context: ContextTypes.DEFAULT_TYPE):
                     continue
                 if kb.analyses_since(_since(COOLDOWN_HOURS), c["sembol"]):
                     continue
-                if await asyncio.to_thread(lambda c=c: guard.check(_kb(), c["sembol"], c["yon"])):
+                if await asyncio.to_thread(lambda c=c, m=mode: guard.check(_kb(), c["sembol"], c["yon"], mode=m)):
                     continue  # kayıp freni, BTC ters gidiyor ya da kötü saat
                 seen.add(c["sembol"])
                 fresh.append(c)
@@ -782,8 +817,8 @@ async def instant_job(context: ContextTypes.DEFAULT_TYPE):
                 log.info("anlık adaylar: %s", [(c["sembol"], c["yon"], c["puan"]) for c in fresh[:2]])
                 if await analyze_candidates(context.bot, mode, cands=fresh[:min(2, budget)], tetik="anlik"):
                     continue
-            if fresh and mode == "kisa":  # Claude yok/hak bitti: ücretsiz kural planı
-                await rule_plans(context.bot, fresh[:2])
+            if fresh and mode in ("kisa", "orta"):  # Claude yok/hak bitti: ücretsiz kural planı
+                await rule_plans(context.bot, fresh[:2], mode)
     except Exception:
         log.exception("anlık tarama hatası")
 
@@ -849,7 +884,10 @@ async def ogrendiklerim(update: Update, context: ContextTypes.DEFAULT_TYPE):
              f"📊 {o['rapor']} analiz raporu · 📰 {o['haber']} haber",
              f"⏳ Şu an takipte: {o['acik_sinyal']} sinyal"]
     lines.append(f"🎯 {o['stop_incelemesi']} stop incelemesi → {o['ayar_degisikligi']} ayar değişikliği")
-    lines.append("\nÜcretsiz planlarda şu an kullandığım ayarlar (kendim öğreniyorum):\n" + rule_params.describe(rule_params.load(kb)))
+    lines.append("\nÜcretsiz planlarda şu an kullandığım ayarlar (kendim öğreniyorum):")
+    for m in rule_params.MODES:
+        ok = "" if backtest.mode_ok(kb, m) else " ⛔ geçmiş veride zarar ettirdi, durdurdum"
+        lines.append(f"• {rule_params.MODE_NAME[m]}{ok}: {rule_params.describe(rule_params.load(kb, m))}")
     last = kb.db.execute("SELECT icerik, olusturma FROM notlar WHERE tur='ayar_degisikligi' ORDER BY id DESC LIMIT 1").fetchone()
     if last:
         lines.append(f"Son değişiklik ({agent._tr_time(last[1])}): {agent._short(last[0], 300)}")
@@ -888,12 +926,14 @@ async def tasarruf(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb = _kb()
     used = kb.calls_since(_since(24))
     if saver_on():
-        text = (f"💰 Tasarruf modu AÇIK.\n"
-                f"• Anlık fırsat incelemesi: günde en fazla {SAVER_MAX_DAY} (son 24 saatte {used})\n"
-                "• 4 saatlik otomatik tam tarama: kapalı\n"
+        text = ("💰 Tasarruf modu AÇIK: otomatik işlerin hepsi ücretsiz kurallarla yapılır.\n"
+                "• Fırsatlar (kısa/orta/uzun vade), pump avı, geri çekilme, haber + teyit, dipten alım: ücretsiz kurallar\n"
+                "• Geçmiş veride deneme ve ayar öğrenmesi: ücretsiz\n"
                 "• Haberler: yorumsuz kısa başlık (ücretsiz)\n"
-                "• Pozisyonundaki coinle ilgili haber: yine incelenir\n"
+                "• Claude yalnız: senin komutların (/analiz, /firsat, /haberler), açık pozisyonunla ilgili haber, "
+                "haftada bir ayar değerlendirmesi ve yeni kitap okuma (ucuz model)\n"
                 "• Fiyat takibi, GİR / SAT / STOP mesajları: aynen çalışır (ücretsiz)\n"
+                f"(Son 24 saatte otomatik Claude incelemesi: {used})\n"
                 "Kapatmak için: /tasarruf kapat")
     else:
         text = (f"Tasarruf modu KAPALI. Günde en fazla {MAX_ANALYSES_DAY} anlık inceleme (son 24 saatte {used}), "
@@ -1159,6 +1199,7 @@ def main() -> None:
         jq.run_repeating(news_job, interval=config.NEWS_MINUTES * 60, first=30)  # haber + son dakika
         jq.run_repeating(learn_job, interval=3 * 3600, first=300)   # kitap + öğrenme
         # Pazar 20:00 (Türkiye) = 17:00 UTC; PTB'de 0 = pazar
+        jq.run_repeating(slow_rule_job, interval=6 * 3600, first=900, name="uzun-kural")
         jq.run_daily(weekly_job, time=dtime(17, 0, tzinfo=timezone.utc), days=(0,), name="karne")
         if INSTANT_MINUTES > 0 and INSTANT_MODES:
             jq.run_repeating(instant_job, interval=INSTANT_MINUTES * 60, first=180, name="anlik")

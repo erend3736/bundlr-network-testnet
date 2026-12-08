@@ -97,7 +97,8 @@ CREATE TABLE IF NOT EXISTS ayarlar (
 );
 CREATE TABLE IF NOT EXISTS gecmis_deneme (   -- geçmiş veride (backtest) simüle edilen işlemler; son koşu
     id INTEGER PRIMARY KEY,
-    sembol TEXT, yon TEXT, zaman TEXT, saat INTEGER, r REAL, kurulum TEXT, puan REAL, btc_1s REAL, sonuc TEXT
+    sembol TEXT, yon TEXT, zaman TEXT, saat INTEGER, r REAL, kurulum TEXT, puan REAL, btc_1s REAL, sonuc TEXT,
+    mod TEXT NOT NULL DEFAULT 'kisa'   -- r: komisyon düşülmüş (net) R
 );
 CREATE TABLE IF NOT EXISTS izlemeler (       -- geri çekilme / haber sonrası teyit bekleyen fırsatlar
     id INTEGER PRIMARY KEY,
@@ -148,6 +149,11 @@ class KnowledgeBase:
                           ("stop_sonrasi", "TEXT")):
             if name not in cols:
                 self.db.execute(f"ALTER TABLE sinyaller ADD COLUMN {name} {ddl}")
+        bt_cols = {r["name"] for r in self.db.execute("PRAGMA table_info(gecmis_deneme)")}
+        if "mod" not in bt_cols:  # önceki sürümün denemeleri komisyonsuzdu: sil, yeniden denenecek
+            self.db.execute("DELETE FROM gecmis_deneme")
+            self.db.execute("ALTER TABLE gecmis_deneme ADD COLUMN mod TEXT NOT NULL DEFAULT 'kisa'")
+            self.db.execute("DELETE FROM ayarlar WHERE anahtar='gecmis_deneme_son'")
         self.db.commit()
 
     # ---- analiz sayacı ----
@@ -258,14 +264,17 @@ class KnowledgeBase:
         bt = [r[0] for r in self.db.execute("SELECT r FROM gecmis_deneme WHERE kurulum=?", (kurulum,))]
         return live, bt
 
-    def replace_backtest(self, trades: list[dict]) -> None:
-        self.db.execute("DELETE FROM gecmis_deneme")
+    def replace_backtest(self, trades: list[dict], mod: str = "kisa") -> None:
+        self.db.execute("DELETE FROM gecmis_deneme WHERE mod=?", (mod,))
         self.db.executemany(
-            "INSERT INTO gecmis_deneme (sembol, yon, zaman, saat, r, kurulum, puan, btc_1s, sonuc) "
-            "VALUES (:sembol, :yon, :zaman, :saat, :r, :kurulum, :puan, :btc_1s, :sonuc)", trades)
+            "INSERT INTO gecmis_deneme (sembol, yon, zaman, saat, r, kurulum, puan, btc_1s, sonuc, mod) "
+            "VALUES (:sembol, :yon, :zaman, :saat, :r, :kurulum, :puan, :btc_1s, :sonuc, :mod)",
+            [t | {"mod": mod} for t in trades])
         self.db.commit()
 
-    def backtest_rows(self) -> list[dict]:
+    def backtest_rows(self, mod: str | None = None) -> list[dict]:
+        if mod:
+            return [dict(r) for r in self.db.execute("SELECT * FROM gecmis_deneme WHERE mod=?", (mod,))]
         return [dict(r) for r in self.db.execute("SELECT * FROM gecmis_deneme")]
 
     def add_watch(self, **w) -> int:
