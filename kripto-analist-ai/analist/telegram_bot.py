@@ -618,15 +618,17 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
             want = "long" if h["tur"] == "pump" else "short"
             c = next((x for x in cands if x["yon"] == want), None)
             if not c:
-                return None
+                return ("veri alınamadı", None)
             k = _kb()
             stats = k.setup_stats(pump.setup_key(h, c))
             ok, _, lesson = pump.judge(stats)
             if not ok:
                 return lesson  # geçmişte zarar ettiren kurulum: öğrendi, plan vermiyor
-            plan = pump.plan_from(h, c, bool(market_data.futures_symbol(h["sembol"])), stats, rule_params.load(k))
+            why: list[str] = []
+            plan = pump.plan_from(h, c, bool(market_data.futures_symbol(h["sembol"])), stats,
+                                  rule_params.load(k), why)
             if not plan:
-                return None
+                return (why[0] if why else "kurallarıma uymadı", c)
             plan["bitis"] = (datetime.now(timezone.utc) + timedelta(hours=plan.pop("_sure_saat"))).isoformat(timespec="seconds")
             return k.signal(k.add_signal(**plan))
         try:
@@ -636,12 +638,22 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
             sig = None
         if isinstance(sig, str):
             await broadcast(context.bot, head + f"🧠 Öğrendim: {sig}. Kovalamayın.")
+        elif isinstance(sig, tuple):
+            reason, c = sig
+            seen = ""
+            if c:
+                good = [n for n in c["nedenler"] if "düşüşte" not in n and "yükselişte" not in n][:2]
+                seen = (f"\n📊 5 dk ve 1 saatlik grafiğe baktım · 1 saatlik: {c.get('ust_trend') or '?'}"
+                        + (f" · {', '.join(good)}" if good else ""))
+            yon = "LONG" if h["tur"] == "pump" else "SHORT"
+            await broadcast(context.bot, head + f"🤚 {yon} için plan yok: {reason}.{seen}\n"
+                            f"Yani: şimdi girme, {'zirveyi' if yon == 'LONG' else 'dibi'} kovalamak riskli.")
         elif sig:
             await broadcast(context.bot, head + "Claude hakkım bitti; kurallarımla plan çıkardım (düşük güven, en fazla 2x):")
             await broadcast(context.bot, agent.signal_text(sig), entry_buttons(sig["id"]))
             open_syms.add(h["sembol"])
         else:
-            await broadcast(context.bot, head + "Trend/momentum teyidi yok, plan vermiyorum. Kovalamayın.")
+            await broadcast(context.bot, head + "Plan çıkaramadım. Kovalamayın.")
 
 
 RULE_PLANS_PER_DAY = int(os.getenv("ANALIST_KURAL_PLAN_GUN", "6"))

@@ -90,3 +90,16 @@ def test_open_pnl_short_half():
     o = portfolio.open_pnl(s, 100, 5.15)
     assert o["cebe"] > 0 and o["simdi"] > o["cebe"]
     assert portfolio.open_pnl(s | {"tp1_vuruldu": 0}, 100, None)["cebe"] is None
+
+
+def test_plan_reason_low_score():
+    from analist import pump
+    from analist.rule_params import DEFAULTS
+    cand = {"yon": "long", "puan": 2, "ana": {"fiyat": 1.0, "atr14": 0.01, "rsi14": 60, "seviyeler": {}}}
+    why = []
+    assert pump.plan_from({"tur": "pump"}, cand, True, None, DEFAULTS, why) is None
+    assert "puanı 2" in why[0]
+    why = []
+    hot = cand | {"puan": 6, "ana": cand["ana"] | {"rsi14": 92}}
+    assert pump.plan_from({"tur": "pump"}, hot, True, None, DEFAULTS, why) is None
+    assert "RSI 92" in why[0]

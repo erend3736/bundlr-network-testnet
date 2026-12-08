@@ -93,31 +93,40 @@ def judge(stats: dict | None) -> tuple[bool, float, str]:
 
 
 def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = None,
-              params: dict | None = None) -> dict | None:
+              params: dict | None = None, why: list | None = None) -> dict | None:
     """Claude'suz, kural tabanlı plan: zirveyi kovalamak yerine geri çekilmede/tepkide giriş.
 
     params: botun öğrendiği ayarlar (rule_params); stop yöntemi, mesafeler, hedefler, filtreler.
     hit: detect() çıktısı ya da {"tur": "anlik"}; cand: scanner.scan('kisa') adayı.
     Dönen sözlük doğrudan KnowledgeBase.add_signal'e verilebilir (bitis hariç).
+    why: verilirse plan çıkmadığında nedeni (Türkçe, kısa) buraya eklenir.
     """
+    why = why if why is not None else []
     from .agent import safe_leverage  # döngüsel içe aktarmayı önlemek için burada
     from .rule_params import DEFAULTS, describe
 
     p = params or DEFAULTS
     yon = {"pump": "long", "dump": "short"}.get(hit["tur"], cand["yon"])
     if cand["yon"] != yon or cand["puan"] < p["min_puan"]:
+        why.append(f"{'LONG' if cand['yon'] == 'long' else 'SHORT'} puanı {cand['puan']:g}, "
+                   f"en az {p['min_puan']:g} istiyorum (grafikler yeterince aynı yönü göstermiyor)")
         return None  # hareket var ama trend/momentum teyidi yok: plan verme
     if yon == "short" and not has_futures:
+        why.append("vadeli (futures) piyasası yok, short açılamaz")
         return None
     a = cand["ana"]
     rsi = a.get("rsi14")
     if rsi is not None and ((yon == "long" and rsi > p["long_max_rsi"]) or (yon == "short" and rsi < p["short_min_rsi"])):
+        why.append(f"RSI {rsi:.0f}: " + ("aşırı ısınmış, tepeden alınmaz" if yon == "long"
+                                          else "aşırı düşmüş, dipten short açılmaz"))
         return None  # öğrenilmiş filtre: aşırı ısınmış/soğumuşta işlem yok
     ok, conf, lesson = judge(stats)
     if not ok:
+        why.append(lesson)
         return None
     price, atr = float(a["fiyat"]), float(a["atr14"])
     if atr <= 0:
+        why.append("veri yetersiz")
         return None
     sign = 1 if yon == "long" else -1
     z1, z2 = price - sign * p["giris_yakin_atr"] * atr, price - sign * p["giris_uzak_atr"] * atr
@@ -137,6 +146,8 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
         stop = mid - sign * p["stop_atr"] * atr
     risk = max(abs(mid - stop), mid * p["min_stop_pct"] / 100)  # gürültüye takılmasın
     if risk / mid * 100 > p["max_stop_pct"]:
+        why.append(f"güvenli stop %{risk / mid * 100:.1f} uzakta olmalı, çok geniş "
+                   f"(en fazla %{p['max_stop_pct']:g}); ödül/risk kötü")
         return None  # gereken stop çok geniş: ödül/risk kötü, plan yok
     stop = mid - sign * risk
     h1, h2 = mid + sign * p["hedef1_r"] * risk, mid + sign * p["hedef2_r"] * risk
