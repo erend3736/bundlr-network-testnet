@@ -99,6 +99,9 @@ def _plan(kb: KnowledgeBase, w: dict, require_move: bool) -> tuple[dict | None, 
     block = guard.check(kb, w["sembol"], w["yon"])
     if block:
         return None, block
+    from .backtest import STRATEGY_NAME, strategy_ok
+    if not strategy_ok(kb, w["tur"]):
+        return None, f"geçmiş veride {STRATEGY_NAME.get(w['tur'], w['tur'])} zarar ettirdi"
     hit = {"sembol": w["sembol"], "tur": w["tur"], "fiyat": c["ana"]["fiyat"]}
     stats = kb.setup_stats(pump.setup_key(hit, c))
     why: list[str] = []

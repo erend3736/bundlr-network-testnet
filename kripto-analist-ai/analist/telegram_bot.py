@@ -693,6 +693,9 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
             block = guard.check(k, h["sembol"], want)
             if block:
                 return ("guard", block, None)
+            if not backtest.strategy_ok(k, h["tur"]):
+                w = watch.add_pullback(k, h)
+                return ("yok", f"geçmiş veride {backtest.STRATEGY_NAME[h['tur']]} zarar ettirdi", None, w)
             cands = scanner.scan("kisa", symbols=[h["sembol"]], top=2, min_score=-99, directions=(want,))
             c = cands[0] if cands else None
             if not c:
@@ -748,9 +751,9 @@ async def rule_plans(bot, cands: list[dict], mode: str = "kisa") -> None:
     """Claude'suz planlar (vadeye göre günlük sınırla). Geçmiş veride bu vade zarar ettiriyorsa plan yok."""
     def work():
         kb = _kb()
-        if not backtest.mode_ok(kb, mode):
-            return []
         tur = RULE_TUR[mode]
+        if not backtest.strategy_ok(kb, tur):
+            return []  # geçmiş veride komisyon sonrası kanıtlanmış zarar
         made = kb.db.execute("SELECT COUNT(*) FROM sinyaller WHERE kurulum LIKE ? AND olusturma >= ?",
                              (f"kural|{tur}|%", _since(24))).fetchone()[0]
         params = rule_params.load(kb, mode)
@@ -759,6 +762,8 @@ async def rule_plans(bot, cands: list[dict], mode: str = "kisa") -> None:
         for c in cands:
             if made >= RULE_PLANS_LIMIT[mode]:
                 break
+            if c["puan"] < params["giris_puani"]:
+                continue  # seçicilik: geçmiş veride öğrenilen en düşük puan
             if c["sembol"] in open_syms or guard.check(kb, c["sembol"], c["yon"], mode=mode):
                 continue
             hit = {"sembol": c["sembol"], "tur": tur, "fiyat": c["ana"]["fiyat"]}
@@ -886,7 +891,7 @@ async def ogrendiklerim(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines.append(f"🎯 {o['stop_incelemesi']} stop incelemesi → {o['ayar_degisikligi']} ayar değişikliği")
     lines.append("\nÜcretsiz planlarda şu an kullandığım ayarlar (kendim öğreniyorum):")
     for m in rule_params.MODES:
-        ok = "" if backtest.mode_ok(kb, m) else " ⛔ geçmiş veride zarar ettirdi, durdurdum"
+        ok = "" if backtest.strategy_ok(kb, RULE_TUR[m]) else " ⛔ geçmiş veride zarar ettirdi, durdurdum"
         lines.append(f"• {rule_params.MODE_NAME[m]}{ok}: {rule_params.describe(rule_params.load(kb, m))}")
     last = kb.db.execute("SELECT icerik, olusturma FROM notlar WHERE tur='ayar_degisikligi' ORDER BY id DESC LIMIT 1").fetchone()
     if last:

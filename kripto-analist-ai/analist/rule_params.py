@@ -25,7 +25,8 @@ DEFAULTS = {
     "giris_uzak_atr": 1.5,      # giriş bölgesinin uzak ucu (ATR)
     "hedef1_r": 1.2,
     "hedef2_r": 2.2,
-    "min_puan": 4.0,            # kural puanı bunun altındaysa plan yok
+    "min_puan": 4.0,            # pump/geri çekilme planlarında kural puanı bunun altındaysa plan yok
+    "giris_puani": 6.0,         # taramadan gelen (anlık/orta/uzun) adaylarda en düşük puan: seçicilik
     "long_max_rsi": 85.0,       # RSI bunun üstündeyse long planı yok (aşırı ısınma)
     "short_min_rsi": 15.0,      # RSI bunun altındaysa short planı yok
     "sure_saat": 3.0,
@@ -37,7 +38,7 @@ DEFAULTS = {
 BOUNDS = {
     "stop_atr": (1.5, 5.0), "min_stop_pct": (0.8, 4.0), "max_stop_pct": (2.0, 8.0),
     "giris_yakin_atr": (0.0, 2.0), "giris_uzak_atr": (0.5, 3.0),
-    "hedef1_r": (0.8, 2.5), "hedef2_r": (1.5, 5.0), "min_puan": (3.0, 9.0),
+    "hedef1_r": (0.8, 2.5), "hedef2_r": (1.5, 5.0), "min_puan": (3.0, 9.0), "giris_puani": (6.0, 10.0),
     "long_max_rsi": (60.0, 95.0), "short_min_rsi": (5.0, 40.0), "sure_saat": (1.0, 6.0),
     "max_kaldirac": (1.0, 3.0), "btc_filtre_pct": (0.5, 3.0),
 }
@@ -123,7 +124,8 @@ def save(kb: KnowledgeBase, params: dict, why: str, source: str, mode: str = "ki
 LABELS = {
     "stop_yontemi": "stop yöntemi", "stop_atr": "stop (ATR)", "min_stop_pct": "en dar stop %",
     "max_stop_pct": "en geniş stop %", "giris_yakin_atr": "giriş yakın (ATR)", "giris_uzak_atr": "giriş uzak (ATR)",
-    "hedef1_r": "hedef 1 (R)", "hedef2_r": "hedef 2 (R)", "min_puan": "en düşük puan",
+    "hedef1_r": "hedef 1 (R)", "hedef2_r": "hedef 2 (R)", "min_puan": "en düşük puan (pump)",
+    "giris_puani": "seçicilik (en düşük tarama puanı)",
     "long_max_rsi": "long için en yüksek RSI", "short_min_rsi": "short için en düşük RSI",
     "sure_saat": "süre (saat)", "max_kaldirac": "en fazla kaldıraç", "btc_filtre_pct": "BTC filtresi %",
 }
@@ -137,7 +139,7 @@ def describe(p: dict) -> str:
     stop = ("en yakın destek/direncin ötesi" if p["stop_yontemi"] == "yapi" else f"{p['stop_atr']:g} ATR")
     return (f"Stop: {stop} (en az %{p['min_stop_pct']:g}, en fazla %{p['max_stop_pct']:g}) · "
             f"Hedef {p['hedef1_r']:g}R / {p['hedef2_r']:g}R · Giriş {p['giris_yakin_atr']:g}-{p['giris_uzak_atr']:g} ATR geride · "
-            f"Puan ≥ {p['min_puan']:g} · Long RSI < {p['long_max_rsi']:g}, Short RSI > {p['short_min_rsi']:g} · "
+            f"Tarama puanı ≥ {p['giris_puani']:g} (pump ≥ {p['min_puan']:g}) · Long RSI < {p['long_max_rsi']:g}, Short RSI > {p['short_min_rsi']:g} · "
             f"{p['sure_saat']:g} saat · en fazla {p['max_kaldirac']:g}x · "
             f"BTC 1 saatte %{p['btc_filtre_pct']:g} ters giderse işlem yok")
 

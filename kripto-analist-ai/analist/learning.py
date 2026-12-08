@@ -266,6 +266,7 @@ class KuralAyarlari(BaseModel):
     hedef1_r: float
     hedef2_r: float
     min_puan: float
+    giris_puani: float = Field(description="taramadan gelen adaylarda en düşük puan (yüksek = daha seçici, az işlem)")
     long_max_rsi: float
     short_min_rsi: float
     sure_saat: float

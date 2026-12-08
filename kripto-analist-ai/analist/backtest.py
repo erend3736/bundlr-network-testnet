@@ -29,7 +29,6 @@ log = logging.getLogger("analist.backtest")
 
 SYMBOLS = int(os.getenv("ANALIST_GECMIS_COIN", "12"))
 WARMUP = 250
-INSTANT_MIN = float(os.getenv("ANALIST_ANLIK_ESIK", "6"))  # canlıdaki kural planı eşiği (puan)
 FEE_PCT = 0.1   # Binance vadeli, giriş + çıkış, yaklaşık %
 RUN_KEY = "gecmis_deneme_son"
 SUMMARY_KEY = "gecmis_deneme_ozet"
@@ -132,7 +131,7 @@ def _cand(row, i: int, lv, yon: str) -> dict:
         "macd": {"histogram": float(row.h), "histogram_onceki": float(row.h_prev)},
         "bollinger": {"genislik_yuzdelik": float(row.bbp)}, "hacim_orani": round(float(row.vol), 2),
         "seviyeler": {"direncler": res, "destekler": sup}, "atr_%": float(row.atr_pct), "atr14": float(row.atr),
-        "degisim_%": {"7": round(float(row.c7), 2)},
+        "degisim_%": {"1": round(float(row.c5), 2), "7": round(float(row.c7), 2)},
     }
     ust = {"fiyat": price, "ema": {"50": float(row.ust_e50)}}
     pts, why = (scanner.score if yon == "long" else scanner.score_short)(ana, ust)
@@ -170,7 +169,38 @@ def _bad(*vals) -> bool:
     return any(isinstance(v, float) and math.isnan(v) for v in vals)
 
 
-def simulate_symbol(sym: str, d: dict, params: dict, mode: str = "kisa") -> list[dict]:
+PULLBACK_BARS = 36   # geri çekilme takibi: 3 saat (5 dk mum)
+DIP_BARS = 72        # dipten alım takibi: 6 saat
+DIP_DROP = 3.0       # takip başladıktan sonra en az % düşüş
+
+
+def _simulate_trade(s: dict, start: int, highs, lows, closes, times) -> tuple[dict, int]:
+    """Planı canlı takipçiyle (tracker.step) mum mum işlet. (son durum, bittiği mum) döner."""
+    n, j = len(closes), start
+    while j < n:
+        kinds = []
+        for kind, upd in tracker.step(s, float(highs[j]), float(lows[j]), float(closes[j]), times[j]):
+            s = s | upd
+            kinds.append(kind)
+        # Mum içinde sıra bilinmez: hedef 1'in vurulduğu mumda fiyat girişe de döndüyse temkinli ol,
+        # kalan yarıyı başa baş kapanmış say (günlük/saatlik mumlarda iyimser sonuçları önler).
+        if "tp1" in kinds and s["durum"] == "aktif":
+            e = s["giris_fiyati"]
+            back = lows[j] <= e if s["yon"] != "short" else highs[j] >= e
+            if back:
+                r1 = abs(s["hedef1"] - e) / abs(e - s["stop"])
+                s |= {"durum": "kapandi", "sonuc": "tp1_basabas", "r_katsayi": round(0.5 * r1, 2)}
+        if s["durum"] in ("kapandi", "iptal"):
+            break
+        j += 1
+    return s, j
+
+
+def simulate_symbol(sym: str, d: dict, params: dict, mode: str = "kisa", extras: bool = True) -> list[dict]:
+    """Canlıdaki gibi: anlık/vade kural planları, pump/dump planları ve (kısa vadede) plan çıkmazsa
+    geri çekilme takibi + sert düşüş sonrası dipten alım takibi."""
+    from . import watch  # döngüsel içe aktarmayı önlemek için burada
+
     cfg = MODES[mode]
     df, ind, lv = d["df"], d["ind"], d["lv"]
     highs, lows, closes = df["high"].to_numpy(), df["low"].to_numpy(), df["close"].to_numpy()
@@ -178,30 +208,61 @@ def simulate_symbol(sym: str, d: dict, params: dict, mode: str = "kisa") -> list
     times = [(t + step).to_pydatetime() for t in df.index]  # mum kapanış zamanı
     trades, i, n = [], WARMUP, len(df)
     rows = list(ind.itertuples())
-    need = max(INSTANT_MIN, params["min_puan"])
+    need = params["giris_puani"]
+    watches: list[dict] = []  # {"tur", "yon", "alt", "ust", "ref", "bitis"}
     while i < n - 2:
         row = rows[i]
         if _bad(row.ust_e50, row.bbp, row.rsi_prev, row.h_prev):
             i += 1
             continue
-        hit = None
-        if cfg["pump"] and (abs(row.c5) >= pump.PUMP_5M or abs(row.c15) >= pump.PUMP_15M):
-            main = row.c15 if abs(row.c15) >= abs(row.c5) else row.c5
-            hit = {"sembol": sym, "tur": "pump" if main > 0 else "dump", "degisim_5dk": round(row.c5, 2),
-                   "degisim_15dk": round(row.c15, 2), "fiyat": float(row.fiyat)}
-        elif i % cfg["every"]:
-            i += 1
-            continue
-        plan = None
-        for yon in (("long",) if hit and hit["tur"] == "pump" else ("short",) if hit else ("long", "short")):
-            cand = _cand(row, i, lv, yon)
-            if not hit and cand["puan"] < need:
-                continue
-            h = hit or {"sembol": sym, "tur": cfg["tur"], "fiyat": float(row.fiyat)}
-            plan = pump.plan_from(h, cand, True, None, params, tf=cfg["tf"])
+        plan, price = None, float(row.fiyat)
+        # 1) Bekleyen takipler (geri çekilme / dipten alım)
+        watches = [w for w in watches if w["bitis"] > i]
+        for w in list(watches):
+            if w["tur"] == "cekilme" and w["alt"] <= price <= w["ust"]:
+                watches.remove(w)  # bölgeye gelindi: teyit varsa plan, yoksa vazgeç (canlıdaki gibi)
+                cand = _cand(row, i, lv, w["yon"])
+                plan = pump.plan_from({"sembol": sym, "tur": "cekilme", "fiyat": price}, cand, True, None,
+                                      params, tf=cfg["tf"])
+            elif w["tur"] == "dip" and (price / w["ref"] - 1) * 100 <= -DIP_DROP:
+                cand = _cand(row, i, lv, "long")
+                if watch.dip_turned(cand["ana"]) is None:
+                    watches.remove(w)
+                    plan = pump.plan_from({"sembol": sym, "tur": "dip", "fiyat": price}, cand, True, None,
+                                          params, tf=cfg["tf"], min_puan=-99)
             if plan:
                 plan["_puan"] = cand["puan"]
                 break
+        # 2) Pump/dump ya da düzenli karar anı
+        if not plan:
+            hit = None
+            if cfg["pump"] and (abs(row.c5) >= pump.PUMP_5M or abs(row.c15) >= pump.PUMP_15M):
+                main = row.c15 if abs(row.c15) >= abs(row.c5) else row.c5
+                hit = {"sembol": sym, "tur": "pump" if main > 0 else "dump", "degisim_5dk": round(row.c5, 2),
+                       "degisim_15dk": round(row.c15, 2), "fiyat": price}
+            elif i % cfg["every"]:
+                i += 1
+                continue
+            for yon in (("long",) if hit and hit["tur"] == "pump" else ("short",) if hit else ("long", "short")):
+                cand = _cand(row, i, lv, yon)
+                if not hit and cand["puan"] < need:
+                    continue
+                h = hit or {"sembol": sym, "tur": cfg["tur"], "fiyat": price}
+                plan = pump.plan_from(h, cand, True, None, params, tf=cfg["tf"])
+                if plan:
+                    plan["_puan"] = cand["puan"]
+                    break
+            if hit and not plan and extras:
+                move = row.c15 if abs(row.c15) >= abs(row.c5) else row.c5
+                base = price / (1 + move / 100)
+                span = price - base
+                a, b = price - 0.382 * span, price - 0.618 * span
+                if not any(w["tur"] == "cekilme" for w in watches):
+                    watches.append({"tur": "cekilme", "yon": "long" if hit["tur"] == "pump" else "short",
+                                    "alt": min(a, b), "ust": max(a, b), "bitis": i + PULLBACK_BARS})
+                if hit["tur"] == "dump" and not any(w["tur"] == "dip" for w in watches):
+                    # haber yerine sert düşüş: düşüş başlamadan önceki fiyat referans
+                    watches.append({"tur": "dip", "ref": float(closes[max(0, i - 3)]), "bitis": i + DIP_BARS})
         if not plan:
             i += 1
             continue
@@ -209,23 +270,7 @@ def simulate_symbol(sym: str, d: dict, params: dict, mode: str = "kisa") -> list
         hours = s.pop("_sure_saat")
         s |= {"id": 0, "durum": "bekliyor", "stop_guncel": s["stop"], "tp1_vuruldu": 0,
               "bitis": (times[i] + timedelta(hours=hours)).isoformat()}
-        j = i + 1
-        while j < n:
-            kinds = []
-            for kind, upd in tracker.step(s, float(highs[j]), float(lows[j]), float(closes[j]), times[j]):
-                s = s | upd
-                kinds.append(kind)
-            # Mum içinde sıra bilinmez: hedef 1'in vurulduğu mumda fiyat girişe de döndüyse temkinli ol,
-            # kalan yarıyı başa baş kapanmış say (günlük/saatlik mumlarda iyimser sonuçları önler).
-            if "tp1" in kinds and s["durum"] == "aktif":
-                e = s["giris_fiyati"]
-                back = lows[j] <= e if s["yon"] != "short" else highs[j] >= e
-                if back:
-                    r1 = abs(s["hedef1"] - e) / abs(e - s["stop"])
-                    s |= {"durum": "kapandi", "sonuc": "tp1_basabas", "r_katsayi": round(0.5 * r1, 2)}
-            if s["durum"] in ("kapandi", "iptal"):
-                break
-            j += 1
+        s, j = _simulate_trade(s, i + 1, highs, lows, closes, times)
         if s["durum"] == "kapandi":
             entry = s["giris_fiyati"]
             stop_pct = abs(entry - s["stop"]) / entry * 100
@@ -234,6 +279,7 @@ def simulate_symbol(sym: str, d: dict, params: dict, mode: str = "kisa") -> list
                 "saat": (times[i] + TR).hour, "r": net_r(float(s["r_katsayi"]), stop_pct),
                 "kurulum": s["kurulum"], "puan": s["_puan"],
                 "btc_1s": 0.0 if _bad(row.btc_1s) else round(float(row.btc_1s), 2), "sonuc": s["sonuc"]})
+        watches = []  # işlem sırasında takip yapılmaz (canlıda da açık işlem varken bekler)
         i = j + 1  # aynı coinde aynı anda tek işlem (sonuçlar birbirinden bağımsız kalsın)
     return trades
 
@@ -248,6 +294,7 @@ def run(data: dict, params: dict, mode: str = "kisa") -> list[dict]:
 # ---------------- öğrenme ----------------
 
 VARIANTS = [  # mevcut ayarların komşuları: her biri tek bir şeyi değiştirir
+    ("giris_puani", +1), ("giris_puani", +2), ("giris_puani", -1),   # daha seçici / daha az seçici
     ("stop_atr", +0.5), ("stop_atr", -0.5), ("hedef1_r", +0.3), ("hedef1_r", -0.3),
     ("hedef2_r", +0.5), ("hedef2_r", -0.5), ("min_puan", +1), ("sure_saat", "+%25"), ("sure_saat", "-%25"),
     ("min_stop_pct", "+%30"), ("stop_yontemi", "yapi"), ("stop_yontemi", "atr"),
@@ -337,10 +384,21 @@ def learn_mode(kb: KnowledgeBase, data: dict, mode: str) -> list[str]:
         kb.replace_backtest(trades, mode)
     v, _ = stats.verdict([t["r"] for t in trades], 10)
     lines.append("   " + {"iyi": "✅ komisyon sonrası kanıtlanmış artı",
-                          "kotu": "❌ komisyon sonrası zarar: bu vadede kural planlarını durduruyorum",
+                          "kotu": "❌ komisyon sonrası zarar",
                           "belirsiz": "➖ artı/eksi belli değil (şans payı yüksek)",
                           "az_veri": "… karar için işlem az"}[v])
     kb.set_setting(f"gecmis_karar_{mode}", v)
+    # Strateji strateji: hangisi gerçekten kazandırıyor? Kanıtlanmış zarar ettireni canlıda durdur.
+    groups: dict[str, list[float]] = {}
+    for t in trades:
+        groups.setdefault(t["kurulum"].split("|")[1], []).append(t["r"])
+    for tur in STRATEGIES[mode]:
+        rs = groups.get(tur, [])
+        sv, ss = stats.verdict(rs, 10)
+        kb.set_setting(f"gecmis_strateji_{tur}", sv)
+        if mode == "kisa":
+            mark = {"iyi": "✅", "kotu": "❌ durdurdum", "belirsiz": "➖", "az_veri": "…"}[sv]
+            lines.append(f"   • {STRATEGY_NAME[tur]}: {stats.describe(ss)} {mark}")
     if mode != "kisa":
         return lines
     blocked, notes = learn_hours(trades)
@@ -358,6 +416,17 @@ def learn_mode(kb: KnowledgeBase, data: dict, mode: str) -> list[str]:
     if v == "iyi":  # filtre kâr ettiren işlemleri engelliyormuş: biraz gevşet (yavaş, sınırlar içinde)
         rule_params.save(kb, p | {"btc_filtre_pct": p["btc_filtre_pct"] + 0.5}, note, "geçmiş veri")
     return lines
+
+
+STRATEGIES = {"kisa": ("anlik", "pump", "dump", "cekilme", "dip"), "orta": ("orta",), "uzun": ("uzun",)}
+STRATEGY_NAME = {"anlik": "anlık kural", "pump": "pump'ta long", "dump": "dump'ta short",
+                 "cekilme": "geri çekilmede giriş", "dip": "sert düşüş sonrası dipten alım",
+                 "orta": "orta vade", "uzun": "uzun vade"}
+
+
+def strategy_ok(kb: KnowledgeBase, tur: str) -> bool:
+    """Geçmiş veride bu strateji komisyon sonrası KANITLANMIŞ zarar ettirdiyse False (belirsizse devam)."""
+    return kb.setting(f"gecmis_strateji_{tur}") != "kotu"
 
 
 def mode_ok(kb: KnowledgeBase, mode: str) -> bool:

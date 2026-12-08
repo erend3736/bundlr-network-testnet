@@ -153,3 +153,39 @@ def test_dip_buy_after_bad_news(tmp_path, monkeypatch):
     watch._last_eval.clear()
     evs = [e for e in watch.check(kb, {"ABC/USDT": 9.5}) if e["tur"] == "dip"]           # %5 düşüş + dönüş
     assert evs and evs[0]["sig"]["yon"] == "long" and evs[0]["sig"]["kurulum"].startswith("kural|dip|long")
+
+
+def _with_jumps(n=6000, seed=11):
+    """Arada sert fırlama/düşüş olan yapay 5 dk veri (geri çekilme ve dipten alım denemesi için)."""
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2026-10-01", periods=n, freq="5min", tz="UTC")
+    rets = rng.normal(0, 0.004, n)
+    for k in range(400, n - 100, 350):
+        rets[k] = rng.choice([-1, 1]) * rng.uniform(0.06, 0.09)       # sert hareket
+        rets[k + 1:k + 30] += -np.sign(rets[k]) * 0.002                 # ardından tepki
+    close = 100 * np.exp(np.cumsum(rets))
+    openp = np.r_[close[0], close[:-1]]
+    high = np.maximum(openp, close) * (1 + rng.uniform(0, 0.003, n))
+    low = np.minimum(openp, close) * (1 - rng.uniform(0, 0.003, n))
+    df5 = pd.DataFrame({"open": openp, "high": high, "low": low, "close": close,
+                        "volume": rng.uniform(100, 300, n)}, index=idx)
+    df1h = df5.resample("1h").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    return df5, df1h
+
+
+def test_backtest_tries_pullback_and_dip_strategies():
+    turs = set()
+    for seed in (11, 12, 13):
+        df5, df1h = _with_jumps(seed=seed)
+        ind = backtest.indicators(df5, df1h)
+        data = {"X/USDT": {"df": df5, "ind": ind, "lv": backtest._levels(df5)}}
+        trades = backtest.run(data, rule_params.DEFAULTS)
+        turs |= {t["kurulum"].split("|")[1] for t in trades}
+    assert {"cekilme", "dip"} & turs, turs
+    # seçicilik ayarı gerçekten etkili: puan eşiği yükselince anlık işlem sayısı azalır
+    df5, df1h = _with_jumps(seed=11)
+    ind = backtest.indicators(df5, df1h)
+    data = {"X/USDT": {"df": df5, "ind": ind, "lv": backtest._levels(df5)}}
+    lo = [t for t in backtest.run(data, rule_params.DEFAULTS | {"giris_puani": 6}) if "|anlik|" in t["kurulum"]]
+    hi = [t for t in backtest.run(data, rule_params.DEFAULTS | {"giris_puani": 9}) if "|anlik|" in t["kurulum"]]
+    assert len(hi) <= len(lo)

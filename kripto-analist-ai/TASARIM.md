@@ -28,3 +28,12 @@
 - Tasarruf modunda otomatik Claude incelemesi yok. Claude yalnız kullanıcı komutları, açık pozisyonla ilgili
   haber, haftalık ayar değerlendirmesi, en fazla günde bir kural defteri güncellemesi ve ucuz modelle
   tek tek işlem dersleri için kullanılır. Ücretsiz kural işlemleri Claude'a sorulmaz.
+
+### Seçicilik ve stratejilerin ayrı ölçülmesi
+
+- `giris_puani` (6-10): taramadan gelen adaylar için öğrenilen en düşük puan. Geçmiş veri denemesi daha
+  seçici (+1, +2) ve daha az seçici (-1) ayarları dener; iki dönemde de anlamlı biçimde iyiyse benimser.
+- Kısa vade denemesi artık canlıdaki bütün stratejileri içerir: anlık kural, pump'ta long, dump'ta short,
+  plan çıkmayan sert hareketten sonra geri çekilmede giriş (3 saat) ve sert düşüş sonrası dipten alım
+  (6 saat; haber yerine sert düşüşle denenir). Her strateji ayrı değerlendirilir; komisyon sonrası
+  KANITLANMIŞ zarar ettiren strateji canlıda durdurulur (`backtest.strategy_ok`), her gün yeniden ölçülür.
