@@ -126,3 +126,34 @@ def coins_in(text: str, bases: set[str]) -> set[str]:
         if tok in bases and tok not in NOT_COINS:
             found.add(tok)
     return found
+
+
+# ---------------- Haberin yönü (ücretsiz, kelime tabanlı) ----------------
+# Kesin bilgi değil, olasılık: haberin fiyatı hangi yöne itmesinin DAHA OLASI olduğu. İşlem ancak grafik de
+# aynı yönü teyit ederse açılır (watch.py).
+NEGATIVE = [r"\bhack(ed|er|s)?\b", r"exploit", r"drain(ed)?", r"stolen", r"delist", r"lawsuit", r"\bsues?\b",
+            r"charged", r"fraud", r"bankrupt", r"insolven", r"outage", r"halt(s|ed)? (withdraw|trading)",
+            r"rate hike", r"hawkish", r"ban(s|ned)?\b", r"crackdown", r"investigat", r"unlock", r"liquidat",
+            r"sell[- ]?off", r"plunge", r"crash", r"rug ?pull", r"vulnerab", r"\bdump(s|ed)?\b",
+            r"sızıntı", r"hackl", r"çöktü", r"yasak", r"dava", r"faiz artır"]
+POSITIVE = [r"\b(will )?list(s|ed|ing)?\b", r"approv", r"partnership", r"integrat", r"launch(es|ed)?",
+            r"rate cut", r"dovish", r"inflow", r"adopt", r"etf (approval|inflow)", r"buyback", r"burn",
+            r"surge", r"rall(y|ies)", r"record high", r"all[- ]time high", r"upgrade", r"mainnet",
+            r"onay", r"listel", r"ortaklık", r"faiz indir"]
+MACRO = [r"\bfed\b", r"fomc", r"interest rate", r"\bcpi\b", r"inflation", r"powell", r"faiz", r"enflasyon",
+         r"tariff", r"recession"]
+_NEG = [re.compile(p, re.I) for p in NEGATIVE]
+_POS = [re.compile(p, re.I) for p in POSITIVE]
+_MAC = [re.compile(p, re.I) for p in MACRO]
+
+
+def sentiment(title: str) -> tuple[str | None, bool]:
+    """('kotu'|'iyi'|None, makro_mu). İkisi birden ya da hiçbiri eşleşirse None (belirsiz: işlem yok)."""
+    neg = sum(bool(rx.search(title)) for rx in _NEG)
+    pos = sum(bool(rx.search(title)) for rx in _POS)
+    macro = any(rx.search(title) for rx in _MAC)
+    if neg and not pos:
+        return "kotu", macro
+    if pos and not neg:
+        return "iyi", macro
+    return None, macro

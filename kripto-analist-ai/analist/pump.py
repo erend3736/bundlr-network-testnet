@@ -15,6 +15,7 @@ ALERT_COOLDOWN = 2 * 3600  # aynı coin için en fazla 2 saatte bir uyarı
 
 _history: dict[str, deque] = {}
 _alerted: dict[str, float] = {}
+last_prices: dict[str, float] = {}  # son poll()'daki bütün fiyatlar (izleme listesi için)
 
 
 def _change(hist: deque, now: float, seconds: int) -> float | None:
@@ -66,10 +67,12 @@ def poll() -> list[dict]:
             continue
         if t.get("last"):
             prices[sym] = (float(t["last"]), float(t.get("quoteVolume") or 0))
+    last_prices.clear()
+    last_prices.update({s: v[0] for s, v in prices.items()})
     return detect(prices)
 
 
-MIN_SAMPLES = 5  # bir kurulum türü hakkında karar vermek için gereken kapanmış işlem sayısı
+MIN_SAMPLES = 10  # bir kurulum hakkında karar vermek için gereken en az işlem (canlı + geçmiş veri denemesi)
 
 
 def setup_key(hit: dict, cand: dict) -> str:
@@ -81,15 +84,26 @@ def setup_key(hit: dict, cand: dict) -> str:
 
 
 def judge(stats: dict | None) -> tuple[bool, float, str]:
-    """Geçmiş sonuçlara göre: (plan verilsin mi, güven, açıklama)."""
-    if not stats or stats["n"] < MIN_SAMPLES:
-        n = stats["n"] if stats else 0
-        return True, 0.5, f"bu kurulum için {n}/{MIN_SAMPLES} deneme, henüz öğreniyorum"
-    win = stats["kazanan"] / stats["n"]
-    if stats["ort_r"] < 0:
-        return False, 0.0, f"bu kurulum {stats['n']} denemede ortalama {stats['ort_r']:+}R zarar ettirdi, artık vermiyorum"
-    conf = round(min(0.7, 0.45 + win * 0.3 + min(stats["ort_r"], 1) * 0.1), 2)
-    return True, conf, f"bu kurulum {stats['n']} denemede %{win*100:.0f} kazandı, ortalama {stats['ort_r']:+}R"
+    """Geçmiş sonuçlara göre: (plan verilsin mi, güven, açıklama).
+
+    Olasılıkla karar verir (stats.verdict): yalnız yeterli örnek varsa VE ortalamanın güven aralığının
+    tamamı sıfırın altındaysa "bu kurulum zarar ettiriyor" der. 1-2 kötü sonuç tek başına bir şey değiştirmez.
+    """
+    from . import stats as st
+
+    if not stats:
+        return True, 0.5, "bu kurulum için henüz veri yok, öğreniyorum"
+    live, bt = list(stats.get("rs") or []), list(stats.get("gecmis_rs") or [])
+    v, s = st.verdict(live + bt, MIN_SAMPLES)
+    src = f"{len(live)} canlı + {len(bt)} geçmiş veri denemesi"
+    if v == "az_veri":
+        return True, 0.5, f"bu kurulum için {s['n']}/{MIN_SAMPLES} deneme ({src}), henüz yargıya varmıyorum"
+    if v == "kotu":
+        return False, 0.0, (f"bu kurulum {src}nde ortalama {s['ort']:+.2f}R; büyük ihtimalle "
+                            f"{s['alt']:+.2f}R ile {s['ust']:+.2f}R arası, yani gerçekten zarar ettiriyor, artık vermiyorum")
+    conf = round(min(0.7, 0.45 + s["kazanma"] * 0.3 + max(min(s["temkinli"], 1), 0) * 0.1), 2)
+    tag = "kanıtlanmış artı" if v == "iyi" else "belirsiz (şans payı yüksek)"
+    return True, conf, f"bu kurulum: {st.describe(s)} → {tag}"
 
 
 def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = None,

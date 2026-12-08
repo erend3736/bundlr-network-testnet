@@ -22,12 +22,14 @@ import os
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
+from datetime import time as dtime
 from pathlib import Path
 
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import (agent, config, learning, library, market_data, market_overview, news, portfolio, pump, rule_params,
+from . import (agent, backtest, config, guard, learning, library, market_data, market_overview, news, portfolio, pump,
+               report, rule_params, watch,
                scanner, tracker)
 from .knowledge import KnowledgeBase
 
@@ -96,6 +98,8 @@ YARDIM = """Kripto Analist AI 🤖
 /firsat uzun — günlük grafiklerde fırsat
 /sinyaller — takipteki sinyaller ve durumları
 /sanal — sanal kasa: "Girdim" dediğin işlemlerle 100$ kaç dolar oldu (gerçek para yok)
+/karne — haftalık karne (her pazar 20:00'de kendisi de gönderir)
+/gecmis — geçmiş veride deneme sonuçları · /gecmis yenile — şimdi yeniden dene
 /giris 12 56.4 — 12 numaralı işleme 56.4'ten girdim (takibe al)
 /cikis 12 — 12 numaralı işlemden çıktım
 /iptal 12 — 12 numaralı sinyalin takibini bırak
@@ -124,6 +128,11 @@ YARDIM = """Kripto Analist AI 🤖
 ⏰ Otomatik tam tarama: {otomatik}
 📰 {kaynak} haber kaynağını {haber_dk} dakikada bir tarar; önemli bir gelişme olursa SON DAKİKA bildirimi atar.
    Haberde bir coin geçerse o coini haber + grafikle birlikte inceler; o coinde pozisyonunuz varsa uyarır.
+   Kötü/iyi haberde 2 saat izler: grafik de teyit ederse SHORT/LONG planı verir (haber tek başına yetmez).
+👀 Fırlayan coini kovalamaz: geri çekilmeyi bekler, grafik teyit ederse plan verir.
+🧯 Korumalar: art arda 3 zararda 12 saat mola · BTC sert düşerken long, yükselirken short yok ·
+   geçmiş veride anlamlı biçimde zarar ettiren saatlerde işlem yok.
+📼 Her gün kurallarını son 2 haftanın gerçek fiyatlarında dener; olasılıkla öğrenir (1-2 sonuçla karar vermez).
 
 Yatırım tavsiyesi değildir."""
 
@@ -548,10 +557,30 @@ async def news_reaction(bot, items: list[dict]) -> None:
                 todo.append((sym, it["baslik"], f"Tetikleyen haber: {it['baslik']} ({it['url']})"))
     seen = set()
     for sym, title, note in todo[:3]:
-        if sym in seen or _budget_left(kb) <= 0:
+        if sym in seen or _budget_left(kb) <= 0 or not claude_ok() or guard.brake(kb):
             continue
-        seen.add(sym)
-        await analyze_candidates(bot, mode, sym_list=[sym], tetik="haber", not_=note)
+        if await analyze_candidates(bot, mode, sym_list=[sym], tetik="haber", not_=note):
+            seen.add(sym)
+    # Claude'un incelemediği haberler: ücretsiz "haber + teknik teyit" takibi
+    for it in items:
+        mood, macro = news.sentiment(it["baslik"])
+        if not mood:
+            continue  # yönü belirsiz haber: tahmin yürütme
+        syms = [f"{b}/USDT" for b in sorted(news.coins_in(it["baslik"], bases))]
+        if not syms and macro:
+            syms = ["BTC/USDT"]  # makro haber (Fed, enflasyon...): piyasanın tamamını etkiler
+        yon = "short" if mood == "kotu" else "long"
+        for sym in syms[:2]:
+            if sym in seen or sym in open_by_sym:
+                continue
+            if yon == "short" and not await asyncio.to_thread(market_data.futures_symbol, sym):
+                continue
+            if await asyncio.to_thread(lambda s=sym, y=yon, b=it["baslik"]: watch.add_news(_kb(), s, y, b)):
+                seen.add(sym)
+                word = "kötü" if mood == "kotu" else "iyi"
+                await broadcast(bot, f"👀 {sym} için {word} haber: {agent._short(it['baslik'], 100)}\n"
+                                     f"Haberin etkisi olasılık; grafik de {'düşüşü' if yon == 'short' else 'yükselişi'} "
+                                     f"teyit ederse {yon.upper()} planı vereceğim (2 saat izliyorum).")
 
 
 async def analyze_candidates(bot, mode: str, cands: list[dict] | None = None, sym_list: list[str] | None = None,
@@ -586,13 +615,38 @@ async def analyze_candidates(bot, mode: str, cands: list[dict] | None = None, sy
 PUMP_SECONDS = int(os.getenv("ANALIST_PUMP_SANIYE", "60"))
 
 
+async def watch_events(bot) -> None:
+    """Teyit bekleyen fırsatlar: geri çekilme bölgesine gelindi mi, haber grafikte teyit edildi mi?"""
+    try:
+        evs = await asyncio.to_thread(lambda: watch.check(_kb(), dict(pump.last_prices)))
+    except Exception:
+        log.exception("izleme hatası")
+        return
+    for e in evs:
+        w, sig = e["w"], e["sig"]
+        side = "LONG" if w["yon"] == "long" else "SHORT"
+        if e["tur"] == "cekilme":
+            if sig:
+                await broadcast(bot, f"🎯 {w['sembol']} beklediğim geri çekilme geldi ({tracker.fmt(e['fiyat'])}) "
+                                     f"ve grafik teyit etti → {side} planı (ücretsiz kural planı):")
+            else:
+                await broadcast(bot, f"👀 {w['sembol']} geri çekilme bölgesine geldi ama teyit yok: {e['neden']}. "
+                                     "Vazgeçtim, girme.")
+                continue
+        else:
+            await broadcast(bot, f"📰➕📊 {w['sembol']} haberi grafikte de teyit edildi → {side} planı:\n"
+                                 f"Haber: {agent._short(w['neden'], 120)}")
+        await broadcast(bot, agent.signal_text(sig), entry_buttons(sig["id"]))
+
+
 async def pump_job(context: ContextTypes.DEFAULT_TYPE):
-    """Dakikada bir: sert yükselen/düşen coinleri yakala, hemen bildir, Claude'a incelet."""
+    """Dakikada bir: sert yükselen/düşen coinleri yakala, hemen bildir, incele; izleme listesini kontrol et."""
     try:
         hits = await asyncio.to_thread(pump.poll)
     except Exception:
         log.exception("pump tarama hatası")
         return
+    await watch_events(context.bot)
     if not hits:
         return
     kb = _kb()
@@ -601,59 +655,73 @@ async def pump_job(context: ContextTypes.DEFAULT_TYPE):
         icon = "🚀 PUMP" if h["tur"] == "pump" else "💥 DUMP"
         if h["sembol"] in open_syms:
             continue
-        can_analyze = claude_ok() and _budget_left(kb) > 0 and kb.analyses_since(_since(2), h["sembol"]) == 0
         ch = lambda v: "—" if v is None else f"{v:+.1f}%"  # noqa: E731
         head = (f"{icon} {h['sembol']}: 5 dk {ch(h['degisim_5dk'])} · 15 dk {ch(h['degisim_15dk'])} "
                 f"· fiyat {tracker.fmt(h['fiyat'])}\n")
+        brk = guard.brake(kb)
+        if brk:
+            await broadcast(context.bot, head + "🧯 Kayıp freni açık, mola veriyorum: bu harekete plan vermiyorum.")
+            continue
+        can_analyze = claude_ok() and _budget_left(kb) > 0 and kb.analyses_since(_since(2), h["sembol"]) == 0
         if can_analyze:
             await broadcast(context.bot, head + "🔎 İnceliyorum: kâr fırsatı var mı, long mu short mu…")
+            btc = await asyncio.to_thread(guard.btc_change_1h)
             note = (f"Hareket: {json.dumps(h, ensure_ascii=False)}. Fiyat 5 dakikada %{h['degisim_5dk']}, "
-                    f"15 dakikada %{h['degisim_15dk']} değişti.")
+                    f"15 dakikada %{h['degisim_15dk']} değişti. BTC son 1 saat: %{btc}.")
             if await analyze_candidates(context.bot, "pump", sym_list=[h["sembol"]], tetik="pump", not_=note):
                 return  # dakikada en fazla bir inceleme
             # Claude çalışamadı (kredi vb.): aşağıda ücretsiz kural planına düş
-        # Claude hakkı yok: öğrenilmiş kurallarla ücretsiz plan
+        want = "long" if h["tur"] == "pump" else "short"
+
         def rule():
-            cands = scanner.scan("kisa", symbols=[h["sembol"]], top=2, min_score=-99)
-            want = "long" if h["tur"] == "pump" else "short"
-            c = next((x for x in cands if x["yon"] == want), None)
-            if not c:
-                return ("veri alınamadı", None)
             k = _kb()
+            block = guard.check(k, h["sembol"], want)
+            if block:
+                return ("guard", block, None)
+            cands = scanner.scan("kisa", symbols=[h["sembol"]], top=2, min_score=-99, directions=(want,))
+            c = cands[0] if cands else None
+            if not c:
+                return ("yok", "veri alınamadı", None)
             stats = k.setup_stats(pump.setup_key(h, c))
             ok, _, lesson = pump.judge(stats)
             if not ok:
-                return lesson  # geçmişte zarar ettiren kurulum: öğrendi, plan vermiyor
+                return ("ogrendi", lesson, c)
             why: list[str] = []
             plan = pump.plan_from(h, c, bool(market_data.futures_symbol(h["sembol"])), stats,
                                   rule_params.load(k), why)
             if not plan:
-                return (why[0] if why else "kurallarıma uymadı", c)
+                w = watch.add_pullback(k, h)
+                return ("yok", why[0] if why else "kurallarıma uymadı", c, w)
             plan["bitis"] = (datetime.now(timezone.utc) + timedelta(hours=plan.pop("_sure_saat"))).isoformat(timespec="seconds")
-            return k.signal(k.add_signal(**plan))
+            return ("plan", k.signal(k.add_signal(**plan)), c)
         try:
-            sig = await asyncio.to_thread(rule)
+            res = await asyncio.to_thread(rule)
         except Exception:
             log.exception("kural planı hatası")
-            sig = None
-        if isinstance(sig, str):
-            await broadcast(context.bot, head + f"🧠 Öğrendim: {sig}. Kovalamayın.")
-        elif isinstance(sig, tuple):
-            reason, c = sig
-            seen = ""
-            if c:
-                good = [n for n in c["nedenler"] if "düşüşte" not in n and "yükselişte" not in n][:2]
-                seen = (f"\n📊 5 dk ve 1 saatlik grafiğe baktım · 1 saatlik: {c.get('ust_trend') or '?'}"
-                        + (f" · {', '.join(good)}" if good else ""))
-            yon = "LONG" if h["tur"] == "pump" else "SHORT"
-            await broadcast(context.bot, head + f"🤚 {yon} için plan yok: {reason}.{seen}\n"
-                            f"Yani: şimdi girme, {'zirveyi' if yon == 'LONG' else 'dibi'} kovalamak riskli.")
-        elif sig:
-            await broadcast(context.bot, head + "Claude hakkım bitti; kurallarımla plan çıkardım (düşük güven, en fazla 2x):")
-            await broadcast(context.bot, agent.signal_text(sig), entry_buttons(sig["id"]))
+            res = ("yok", "hata", None)
+        kind, val, c = res[0], res[1], res[2]
+        side = want.upper()
+        if kind == "plan":
+            await broadcast(context.bot, head + "Kurallarımla plan çıkardım (Claude incelemedi, düşük güven, en fazla 2x):")
+            await broadcast(context.bot, agent.signal_text(val), entry_buttons(val["id"]))
             open_syms.add(h["sembol"])
-        else:
-            await broadcast(context.bot, head + "Plan çıkaramadım. Kovalamayın.")
+            continue
+        if kind == "guard":
+            await broadcast(context.bot, head + f"🤚 {side} yok: {val}.")
+            continue
+        if kind == "ogrendi":
+            await broadcast(context.bot, head + f"🧠 Öğrendim: {val}. Kovalamayın.")
+            continue
+        seen = ""
+        if c:
+            good = [n for n in c["nedenler"] if "düşüşte" not in n and "yükselişte" not in n][:2]
+            seen = (f"\n📊 5 dk ve 1 saatlik grafiğe baktım · 1 saatlik: {c.get('ust_trend') or '?'}"
+                    + (f" · {', '.join(good)}" if good else ""))
+        w = res[3] if len(res) > 3 else None
+        follow = (f"\n👀 Takipteyim: fiyat {watch.zone_text(w)} bölgesine geri {'çekilirse' if side == 'LONG' else 'tepki verirse'} "
+                  f"ve grafik teyit ederse {side} planı vereceğim (3 saat)." if w else "")
+        await broadcast(context.bot, head + f"🤚 Şimdi {side} yok: {val}.{seen}{follow}\n"
+                        f"Yani: şimdi girme, {'zirveyi' if side == 'LONG' else 'dibi'} kovalamak riskli.")
 
 
 RULE_PLANS_PER_DAY = int(os.getenv("ANALIST_KURAL_PLAN_GUN", "6"))
@@ -669,6 +737,8 @@ async def rule_plans(bot, cands: list[dict]) -> None:
         for c in cands:
             if made >= RULE_PLANS_PER_DAY:
                 break
+            if guard.check(kb, c["sembol"], c["yon"]):
+                continue
             hit = {"sembol": c["sembol"], "tur": "anlik", "fiyat": c["ana"]["fiyat"]}
             stats = kb.setup_stats(pump.setup_key(hit, c))
             plan = pump.plan_from(hit, c, bool(market_data.futures_symbol(c["sembol"])), stats, rule_params.load(kb))
@@ -703,6 +773,8 @@ async def instant_job(context: ContextTypes.DEFAULT_TYPE):
                     continue
                 if kb.analyses_since(_since(COOLDOWN_HOURS), c["sembol"]):
                     continue
+                if await asyncio.to_thread(lambda c=c: guard.check(_kb(), c["sembol"], c["yon"])):
+                    continue  # kayıp freni, BTC ters gidiyor ya da kötü saat
                 seen.add(c["sembol"])
                 fresh.append(c)
             budget = max(0, _budget_left(kb)) if claude_ok() else 0
@@ -783,11 +855,24 @@ async def ogrendiklerim(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines.append(f"Son değişiklik ({agent._tr_time(last[1])}): {agent._short(last[0], 300)}")
     setups = [x for x in kb.setup_stats() if x["n"]][:6]
     if setups:
-        lines.append("\nKurulum türlerine göre sonuçlar (ücretsiz kural planları):")
+        from . import stats as st
+        lines.append("\nKurulum türlerine göre canlı sonuçlar:")
         for x in setups:
-            mark = "✅" if x["ort_r"] > 0 else "❌"
-            lines.append(f"{mark} {x['kurulum'].replace('kural|', '')}: {x['n']} deneme, %{x['kazanan'] * 100 // x['n']} kazanç, {x['ort_r']:+}R")
-        lines.append(f"(En az {pump.MIN_SAMPLES} denemede zarar ettiren türleri artık önermiyorum.)")
+            live, bt = kb.setup_rs(x["kurulum"])
+            v, s = st.verdict(live + bt, pump.MIN_SAMPLES)
+            mark = {"iyi": "✅", "kotu": "❌", "belirsiz": "➖", "az_veri": "…"}[v]
+            lines.append(f"{mark} {report._setup_name(x['kurulum'])}: {x['n']} canlı deneme, {x['ort_r']:+}R"
+                         + (f" · geçmiş veride {len(bt)} işlem" if bt else ""))
+        lines.append(f"(Bir türü ancak en az {pump.MIN_SAMPLES} denemede ve şans payı dışında zarar ettirdiyse bırakırım.)")
+    hours = guard.blocked_hours(kb)
+    lines.append("🕐 Saat kısıtı: " + (", ".join(backtest.block_name(b) for b in hours) if hours
+                                       else "yok (saatler arasında anlamlı fark görmedim)"))
+    brk = guard.brake(kb)
+    if brk:
+        lines.append(f"🧯 Kayıp freni AÇIK: {(brk['bitis'] + timedelta(hours=3)).strftime('%H:%M')}'e kadar mola")
+    bt_sum = kb.setting(backtest.SUMMARY_KEY)
+    if bt_sum:
+        lines.append(bt_sum.splitlines()[0] + " · ayrıntı: /gecmis")
     lines.append("\nKurallarım: /kurallar")
     await update.message.reply_text("\n".join(lines))
 
@@ -853,6 +938,8 @@ COMMANDS = [
     ("firsat", "Bütün piyasada fırsat ara (orta vade)"),
     ("sinyaller", "Takipteki sinyaller ve pozisyonların"),
     ("sanal", "Sanal kasa: girseydin ne kazanırdın"),
+    ("karne", "Haftalık karne: bu hafta ne oldu"),
+    ("gecmis", "Geçmiş veride deneme sonuçları"),
     ("giris", "İşleme girdim: /giris 12 56.4"),
     ("cikis", "İşlemden çıktım: /cikis 12"),
     ("iptal", "Sinyali takipten çıkar: /iptal 12"),
@@ -893,6 +980,29 @@ async def track_job(context: ContextTypes.DEFAULT_TYPE):
         return
     for m in msgs:
         await broadcast(context.bot, m["text"], m["buttons"])
+    if msgs:
+        note = await asyncio.to_thread(lambda: guard.brake_news(_kb()))
+        if note:
+            await broadcast(context.bot, note)
+            context.application.create_task(review_backtest(context.bot, force=True))
+
+
+_bt_lock = asyncio.Lock()
+
+
+async def review_backtest(bot, force: bool = False, chat_ids=None) -> str | None:
+    """Geçmiş veride deneme (ücretsiz, birkaç dakika sürebilir). Sonuç özetini gönderir."""
+    if _bt_lock.locked():
+        return None
+    async with _bt_lock:
+        try:
+            text = await asyncio.to_thread(lambda: backtest.learn(_kb(), force=force))
+        except Exception:
+            log.exception("geçmiş veri denemesi hatası")
+            return None
+    if text:
+        await broadcast(bot, text, chat_ids=chat_ids)
+    return text
 
 
 async def learn_job(context: ContextTypes.DEFAULT_TYPE):
@@ -907,6 +1017,7 @@ async def learn_job(context: ContextTypes.DEFAULT_TYPE):
             await broadcast(context.bot, f"🧠 Tecrübeden öğrendim: {note}")
     except Exception:
         log.exception("ücretsiz öğrenme hatası")
+    await review_backtest(context.bot)  # günde bir: geçmiş veride deneme + olasılıkla ayar/saat/BTC öğrenmesi
     if not claude_ok():
         return
     # 2) Claude (günde bir): kitaplar + tecrübe ile ücretsiz planların ayarlarına karar ver
@@ -933,6 +1044,50 @@ async def learn_job(context: ContextTypes.DEFAULT_TYPE):
             await mark_credit_out(context.bot)
         else:
             log.exception("öğrenme hatası")
+
+
+async def weekly_job(context: ContextTypes.DEFAULT_TYPE):
+    try:
+        text = await asyncio.to_thread(lambda: report.weekly(_kb()))
+    except Exception:
+        log.exception("haftalık karne hatası")
+        return
+    await broadcast(context.bot, text)
+
+
+@guarded
+async def karne(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    days = int(context.args[0]) if context.args and context.args[0].isdigit() else 7
+    await update.message.reply_text(await asyncio.to_thread(lambda: report.weekly(_kb(), days)))
+
+
+@guarded
+async def gecmis(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    kb = _kb()
+    if context.args and context.args[0].lower() in ("yenile", "simdi", "şimdi"):
+        if _bt_lock.locked():
+            return await update.message.reply_text("Zaten çalışıyor, birkaç dakika sonra sonucu yazacağım.")
+        await update.message.reply_text("📼 Geçmiş veride deniyorum (ücretsiz, 2-5 dakika sürebilir)…")
+        if not await review_backtest(context.bot, force=True, chat_ids=[update.effective_chat.id]):
+            await update.message.reply_text("Deneme yapılamadı (veri alınamadı). Biraz sonra tekrar dene.")
+        return
+    text = kb.setting(backtest.SUMMARY_KEY)
+    when = kb.setting_time(backtest.RUN_KEY)
+    if not text:
+        return await update.message.reply_text("Henüz geçmiş veride deneme yapmadım. Hemen denemek için: /gecmis yenile")
+    rows = kb.backtest_rows()
+    lines = [text, ""]
+    groups: dict[str, list[float]] = {}
+    for r in rows:
+        groups.setdefault(report._setup_name(r["kurulum"]), []).append(r["r"])
+    from . import stats as st
+    for name, rs in sorted(groups.items(), key=lambda kv: -len(kv[1]))[:6]:
+        v, s = st.verdict(rs, pump.MIN_SAMPLES)
+        mark = {"iyi": "✅", "kotu": "❌", "belirsiz": "➖", "az_veri": "…"}[v]
+        lines.append(f"{mark} {name}: {st.describe(s)}")
+    lines.append(f"\n(Son deneme: {agent._tr_time(when)} · ✅ kanıtlanmış artı · ❌ kanıtlanmış eksi · ➖ belirsiz/şans · "
+                 "… az veri)\nYenilemek için: /gecmis yenile")
+    await update.message.reply_text("\n".join(lines))
 
 
 async def scan_job(context: ContextTypes.DEFAULT_TYPE):
@@ -979,6 +1134,8 @@ def main() -> None:
     app.add_handler(CommandHandler("tasarruf", tasarruf))
     app.add_handler(CommandHandler("ogrendiklerim", ogrendiklerim))
     app.add_handler(CommandHandler("sanal", sanal))
+    app.add_handler(CommandHandler("karne", karne, block=False))
+    app.add_handler(CommandHandler("gecmis", gecmis, block=False))
     app.add_handler(CommandHandler("guncelleme_log", guncelleme_log))
     app.add_handler(CommandHandler("analiz", analiz, block=False))
     app.add_handler(CommandHandler("firsat", firsat, block=False))
@@ -1001,6 +1158,8 @@ def main() -> None:
             jq.run_repeating(pump_job, interval=PUMP_SECONDS, first=60, name="pump")
         jq.run_repeating(news_job, interval=config.NEWS_MINUTES * 60, first=30)  # haber + son dakika
         jq.run_repeating(learn_job, interval=3 * 3600, first=300)   # kitap + öğrenme
+        # Pazar 20:00 (Türkiye) = 17:00 UTC; PTB'de 0 = pazar
+        jq.run_daily(weekly_job, time=dtime(17, 0, tzinfo=timezone.utc), days=(0,), name="karne")
         if INSTANT_MINUTES > 0 and INSTANT_MODES:
             jq.run_repeating(instant_job, interval=INSTANT_MINUTES * 60, first=180, name="anlik")
         for i, (mode, hours) in enumerate(AUTO_SCANS.items()):

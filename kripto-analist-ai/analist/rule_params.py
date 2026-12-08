@@ -30,6 +30,7 @@ DEFAULTS = {
     "short_min_rsi": 15.0,      # RSI bunun altındaysa short planı yok
     "sure_saat": 3.0,
     "max_kaldirac": 2.0,
+    "btc_filtre_pct": 1.0,      # BTC son 1 saatte bu kadar % düştüyse altcoin long yok (yükseldiyse short yok)
 }
 
 # Güvenlik sınırları: bot bu aralıkların dışına çıkamaz
@@ -38,7 +39,7 @@ BOUNDS = {
     "giris_yakin_atr": (0.0, 2.0), "giris_uzak_atr": (0.5, 3.0),
     "hedef1_r": (0.8, 2.5), "hedef2_r": (1.5, 5.0), "min_puan": (3.0, 9.0),
     "long_max_rsi": (60.0, 95.0), "short_min_rsi": (5.0, 40.0), "sure_saat": (1.0, 6.0),
-    "max_kaldirac": (1.0, 3.0),
+    "max_kaldirac": (1.0, 3.0), "btc_filtre_pct": (0.5, 3.0),
 }
 METHODS = {"atr", "yapi"}
 KEY = "kural_parametreleri"
@@ -91,7 +92,7 @@ LABELS = {
     "max_stop_pct": "en geniş stop %", "giris_yakin_atr": "giriş yakın (ATR)", "giris_uzak_atr": "giriş uzak (ATR)",
     "hedef1_r": "hedef 1 (R)", "hedef2_r": "hedef 2 (R)", "min_puan": "en düşük puan",
     "long_max_rsi": "long için en yüksek RSI", "short_min_rsi": "short için en düşük RSI",
-    "sure_saat": "süre (saat)", "max_kaldirac": "en fazla kaldıraç",
+    "sure_saat": "süre (saat)", "max_kaldirac": "en fazla kaldıraç", "btc_filtre_pct": "BTC filtresi %",
 }
 
 
@@ -104,7 +105,8 @@ def describe(p: dict) -> str:
     return (f"Stop: {stop} (en az %{p['min_stop_pct']:g}, en fazla %{p['max_stop_pct']:g}) · "
             f"Hedef {p['hedef1_r']:g}R / {p['hedef2_r']:g}R · Giriş {p['giris_yakin_atr']:g}-{p['giris_uzak_atr']:g} ATR geride · "
             f"Puan ≥ {p['min_puan']:g} · Long RSI < {p['long_max_rsi']:g}, Short RSI > {p['short_min_rsi']:g} · "
-            f"{p['sure_saat']:g} saat · en fazla {p['max_kaldirac']:g}x")
+            f"{p['sure_saat']:g} saat · en fazla {p['max_kaldirac']:g}x · "
+            f"BTC 1 saatte %{p['btc_filtre_pct']:g} ters giderse işlem yok")
 
 
 # ---------------- Kredisiz öğrenme: stop sonrası ne oldu? ----------------

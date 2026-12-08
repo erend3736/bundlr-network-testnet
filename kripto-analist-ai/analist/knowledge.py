@@ -95,6 +95,16 @@ CREATE TABLE IF NOT EXISTS ayarlar (
     deger TEXT NOT NULL,
     zaman TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gecmis_deneme (   -- geçmiş veride (backtest) simüle edilen işlemler; son koşu
+    id INTEGER PRIMARY KEY,
+    sembol TEXT, yon TEXT, zaman TEXT, saat INTEGER, r REAL, kurulum TEXT, puan REAL, btc_1s REAL, sonuc TEXT
+);
+CREATE TABLE IF NOT EXISTS izlemeler (       -- geri çekilme / haber sonrası teyit bekleyen fırsatlar
+    id INTEGER PRIMARY KEY,
+    sembol TEXT NOT NULL, yon TEXT NOT NULL, tur TEXT NOT NULL,  -- tur: cekilme | haber
+    alt REAL, ust REAL, neden TEXT, olusturma TEXT NOT NULL, bitis TEXT NOT NULL,
+    durum TEXT NOT NULL DEFAULT 'bekliyor'                         -- bekliyor | tetiklendi | vazgecildi | bitti
+);
 CREATE TABLE IF NOT EXISTS playbook (
     surum INTEGER PRIMARY KEY,
     icerik TEXT NOT NULL,
@@ -241,13 +251,46 @@ class KnowledgeBase:
         )
         self.db.commit()
 
+    def setup_rs(self, kurulum: str) -> tuple[list[float], list[float]]:
+        """(canlı R'ler, geçmiş veri denemesi R'leri) — olasılık hesabı için ham sonuçlar."""
+        live = [r[0] for r in self.db.execute(
+            "SELECT r_katsayi FROM sinyaller WHERE durum='kapandi' AND r_katsayi IS NOT NULL AND kurulum=?", (kurulum,))]
+        bt = [r[0] for r in self.db.execute("SELECT r FROM gecmis_deneme WHERE kurulum=?", (kurulum,))]
+        return live, bt
+
+    def replace_backtest(self, trades: list[dict]) -> None:
+        self.db.execute("DELETE FROM gecmis_deneme")
+        self.db.executemany(
+            "INSERT INTO gecmis_deneme (sembol, yon, zaman, saat, r, kurulum, puan, btc_1s, sonuc) "
+            "VALUES (:sembol, :yon, :zaman, :saat, :r, :kurulum, :puan, :btc_1s, :sonuc)", trades)
+        self.db.commit()
+
+    def backtest_rows(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute("SELECT * FROM gecmis_deneme")]
+
+    def add_watch(self, **w) -> int:
+        w.setdefault("olusturma", now_iso())
+        cols = ", ".join(w)
+        cur = self.db.execute(f"INSERT INTO izlemeler ({cols}) VALUES ({', '.join('?' * len(w))})", tuple(w.values()))
+        self.db.commit()
+        return cur.lastrowid
+
+    def open_watches(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute("SELECT * FROM izlemeler WHERE durum='bekliyor' ORDER BY id")]
+
+    def update_watch(self, wid: int, **f) -> None:
+        self.db.execute(f"UPDATE izlemeler SET {', '.join(f'{k}=?' for k in f)} WHERE id=?", (*f.values(), wid))
+        self.db.commit()
+
     def setup_stats(self, kurulum: str | None = None) -> dict | list[dict]:
         """Kurulum türüne göre kapanan sinyal sonuçları (ücretsiz öğrenme). kurulum verilirse tek sözlük."""
         sql = ("SELECT kurulum, COUNT(*) n, AVG(r_katsayi) ort_r, SUM(r_katsayi > 0) kazanan FROM sinyaller "
                "WHERE durum='kapandi' AND kurulum IS NOT NULL")
         if kurulum:
             r = self.db.execute(sql + " AND kurulum=?", (kurulum,)).fetchone()
-            return {"n": r["n"] or 0, "ort_r": round(r["ort_r"] or 0, 2), "kazanan": r["kazanan"] or 0}
+            live, bt = self.setup_rs(kurulum)
+            return {"n": r["n"] or 0, "ort_r": round(r["ort_r"] or 0, 2), "kazanan": r["kazanan"] or 0,
+                    "rs": live, "gecmis_rs": bt}
         rows = self.db.execute(sql + " GROUP BY kurulum ORDER BY n DESC").fetchall()
         return [{"kurulum": r["kurulum"], "n": r["n"], "ort_r": round(r["ort_r"] or 0, 2), "kazanan": r["kazanan"]}
                 for r in rows]

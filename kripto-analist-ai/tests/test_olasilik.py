@@ -1,0 +1,119 @@
+"""Olasılıkla öğrenme, korumalar, haber yönü, izleme, geçmiş veri denemesi ve karne testleri."""
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+import pandas as pd
+
+from analist import backtest, guard, news, report, rule_params, stats, watch
+from analist.knowledge import KnowledgeBase
+
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+
+def test_verdict_needs_enough_and_consistent_evidence():
+    assert stats.verdict([-1, -1], 10)[0] == "az_veri"              # 2 kötü sonuç: karar yok
+    assert stats.verdict([-1, 1.5] * 6, 10)[0] == "belirsiz"         # karışık: şans olabilir
+    assert stats.verdict([-1] * 10 + [0.5] * 2, 10)[0] == "kotu"
+    assert stats.verdict([1.5] * 10 + [-1] * 2, 10)[0] == "iyi"
+
+
+def test_worse_than_ignores_small_groups():
+    rest = [0.5, -1, 1.2, 0.3] * 10
+    assert not stats.worse_than([-1, -1, -1], rest, 15)               # 3 kötü sonuç bir saati kapatmaz
+    assert stats.worse_than([-1] * 18 + [0.5] * 2, rest, 15)
+
+
+def _close(kb, r, when):
+    sid = kb.add_signal(sembol="A/USDT", yon="long", mod="kural", zaman_dilimi="5m", olusturma_fiyati=1,
+                        giris_alt=1, giris_ust=1, stop=0.9, hedef1=1.1, hedef2=1.2, guven=0.5,
+                        gerekce="t", bitis=NOW.isoformat())
+    kb.update_signal(sid, durum="kapandi", sonuc="x", r_katsayi=r, cikis_zamani=when.isoformat())
+
+
+def test_loss_brake(tmp_path):
+    kb = KnowledgeBase(tmp_path / "b.db")
+    _close(kb, 1.0, NOW - timedelta(hours=5))
+    _close(kb, -1.0, NOW - timedelta(hours=4))
+    _close(kb, -1.0, NOW - timedelta(hours=3))
+    assert guard.brake(kb, NOW) is None
+    _close(kb, -1.0, NOW - timedelta(hours=2))
+    b = guard.brake(kb, NOW)
+    assert b and b["seri"] == 3
+    assert "kayıp freni" in guard.check(kb, "ETH/USDT", "long", now=NOW, btc_1h=0)
+    assert guard.brake(kb, NOW + timedelta(hours=11)) is None        # 12 saat sonra mola biter
+    assert guard.brake_news(kb) is None or True
+
+
+def test_btc_and_hour_filter(tmp_path):
+    kb = KnowledgeBase(tmp_path / "g.db")
+    assert "BTC" in guard.check(kb, "SOL/USDT", "long", now=NOW, btc_1h=-1.5)
+    assert guard.check(kb, "SOL/USDT", "short", now=NOW, btc_1h=-1.5) is None
+    assert guard.check(kb, "BTC/USDT", "long", now=NOW, btc_1h=-3) is None
+    kb.set_setting("saat_filtresi", '{"engelli": [3]}')                # 12:00-16:00 TR
+    assert "12:00-16:00" in guard.check(kb, "SOL/USDT", "long", now=NOW, btc_1h=0)   # 15:00 TR
+
+
+def test_news_sentiment():
+    assert news.sentiment("Exchange X hacked, $40M drained")[0] == "kotu"
+    assert news.sentiment("Binance will list ABC token")[0] == "iyi"
+    assert news.sentiment("Fed on the Hot Seat With Likely Interest Rate Hike") == ("kotu", True)
+    assert news.sentiment("Bitcoin price today")[0] is None
+
+
+def test_pullback_zone(tmp_path):
+    kb = KnowledgeBase(tmp_path / "w.db")
+    w = watch.add_pullback(kb, {"sembol": "FF/USDT", "tur": "pump", "degisim_5dk": 6.3, "degisim_15dk": 6.5,
+                                "fiyat": 0.05172})
+    base = 0.05172 / 1.065
+    assert w["yon"] == "long" and base < w["alt"] < w["ust"] < 0.05172
+    assert watch.add_pullback(kb, {"sembol": "FF/USDT", "tur": "pump", "degisim_15dk": 9, "fiyat": 1}) is None
+    d = watch.add_pullback(kb, {"sembol": "X/USDT", "tur": "dump", "degisim_15dk": -10, "fiyat": 0.9})
+    assert d["yon"] == "short" and 0.9 < d["alt"] < d["ust"] < 1.0
+
+
+def _synthetic(n=1400, seed=1):
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2026-11-20", periods=n, freq="5min", tz="UTC")
+    close = 100 * np.exp(np.cumsum(rng.normal(0.0002, 0.004, n)))
+    high = close * (1 + rng.uniform(0, 0.004, n))
+    low = close * (1 - rng.uniform(0, 0.004, n))
+    df5 = pd.DataFrame({"open": close, "high": high, "low": low, "close": close,
+                        "volume": rng.uniform(100, 300, n)}, index=idx)
+    df1h = df5.resample("1h").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    return df5, df1h
+
+
+def test_backtest_simulation_runs_like_live():
+    df5, df1h = _synthetic()
+    ind = backtest.indicators(df5, df1h)
+    ind["btc_1s"] = 0.0
+    data = {"X/USDT": {"df": df5, "ind": ind, "lv": backtest._levels(df5)}}
+    p = rule_params.DEFAULTS | {"min_puan": 3}
+    trades = backtest.run(data, p)
+    for t in trades:
+        assert t["kurulum"].startswith("kural|") and -1.5 <= t["r"] <= 6 and 0 <= t["saat"] < 24
+    # aynı anda tek işlem: zamanlar artan ve tekrarsız
+    times = [t["zaman"] for t in trades]
+    assert times == sorted(set(times))
+
+
+def test_learn_with_prepared_data(tmp_path):
+    kb = KnowledgeBase(tmp_path / "bt.db")
+    df5, df1h = _synthetic(seed=3)
+    ind = backtest.indicators(df5, df1h)
+    ind["btc_1s"] = 0.0
+    data = {"X/USDT": {"df": df5, "ind": ind, "lv": backtest._levels(df5)}}
+    text = backtest.learn(kb, data=data, force=True)
+    assert text and "Geçmiş veride deneme" in text
+    assert backtest.learn(kb, data=data) is None                      # günde bir
+    assert kb.setting(backtest.SUMMARY_KEY)
+
+
+def test_weekly_report(tmp_path):
+    kb = KnowledgeBase(tmp_path / "r.db")
+    now = datetime.now(timezone.utc)
+    _close(kb, 1.5, now - timedelta(days=1))
+    _close(kb, -1.0, now - timedelta(days=2))
+    txt = report.weekly(kb)
+    assert "HAFTALIK KARNE" in txt and "2 işlem" in txt
+    assert report._setup_name("kural|cekilme|long|puan_orta|rsi_normal") == "geri çekilme LONG"

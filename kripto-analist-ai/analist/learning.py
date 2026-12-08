@@ -254,6 +254,7 @@ class KuralAyarlari(BaseModel):
     short_min_rsi: float
     sure_saat: float
     max_kaldirac: float
+    btc_filtre_pct: float = Field(description="BTC son 1 saatte bu kadar % ters giderse altcoinde işlem yok")
     gerekce: str = Field(description="Türkçe, en fazla 3 kısa cümle: neyi neden değiştirdin; dayandığın kitap/tecrübe")
 
 
@@ -295,6 +296,9 @@ def tune_rule_params(kb: KnowledgeBase, force: bool = False) -> str | None:
         "- Deneme azsa (10'dan az) ağırlıkla kitaplardaki risk yönetimi ve teknik derslere dayan.\n"
         "- Deneme çoğaldıkça kendi sonuçlarına daha çok güven: 'hedefe_gitti' = stop olduktan sonra fiyat hedefe "
         "gitti (stop dar ya da yanlış yerde), 'dogru_stop' = stop doğru korudu.\n"
+        "- Geçmiş veri denemesi (backtest) yüzlerce işlem içerir ve canlı denemelerden daha güçlü kanıttır; "
+        "ama geçmiş geleceğin aynısı değildir, onu kitaplarla birlikte tart.\n"
+        "- Olasılıkla düşün: 1-2 sonuç tesadüf olabilir. Güven aralığı sıfırı kapsıyorsa 'belirsiz' say ve ayarı koru.\n"
         "- Yavaş değiş: kanıt güçlü değilse ayarı koru. Her değişikliği gerekçelendir, kitap adını yaz.\n\n"
         f"## Güvenlik sınırları (dışına çıkılamaz)\n{json.dumps(rp.BOUNDS, ensure_ascii=False)}\n\n"
         f"## Şu anki ayarlar\n{json.dumps(cur, ensure_ascii=False)}\n\n"
@@ -302,6 +306,7 @@ def tune_rule_params(kb: KnowledgeBase, force: bool = False) -> str | None:
         f"## Deneme sonuçları (son 40 kural işlemi)\n{json.dumps(trials, ensure_ascii=False)}\n"
         f"Stop sonrası incelemeler: {json.dumps({r[0]: r[1] for r in reviews}, ensure_ascii=False)}\n"
         f"Kurulum türü istatistikleri: {json.dumps(kb.setup_stats(), ensure_ascii=False)}\n\n"
+        f"## Geçmiş veride deneme (backtest) sonucu\n{kb.setting('gecmis_deneme_ozet') or 'henüz yok'}\n\n"
         f"## Kural defterin\n{kb.playbook()}\n\n"
         "## Kitaplardan risk yönetimi / teknik / psikoloji dersleri\n"
         + "\n".join(_lesson_line(r) for r in lessons)
