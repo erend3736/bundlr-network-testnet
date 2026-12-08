@@ -29,7 +29,7 @@ from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Upd
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from . import (agent, backtest, config, guard, learning, library, market_data, market_overview, news, portfolio, pump,
-               report, rule_params, watch,
+               replay, report, rule_params, watch,
                scanner, tracker)
 from .knowledge import KnowledgeBase
 
@@ -135,7 +135,11 @@ YARDIM = """Kripto Analist AI 🤖
    komisyon dahil zarar ettiren vadede kendiliğinden plan vermeyi bırakır.
 🧯 Korumalar: art arda 3 zararda 12 saat mola · BTC sert düşerken long, yükselirken short yok ·
    geçmiş veride anlamlı biçimde zarar ettiren saatlerde işlem yok.
-📼 Her gün kurallarını gerçek geçmiş fiyatlarda (komisyon dahil) dener; olasılıkla öğrenir (1-2 sonuçla karar vermez).
+📼 Her gün sessizce kendi kendine öğrenir (ücretsiz): kurallarını gerçek geçmiş fiyatlarda ve kaydettiği
+   geçmiş haberlerde (komisyon dahil) dener, kendi gerçek sinyallerini "şöyle olsaydı?" diye yeniden oynatır.
+   Olasılıkla karar verir (1-2 sonuçla değil); yalnız bir şeyi değiştirdiğinde kısaca haber verir.
+🔒 Orta vadede (1-2 gün) hedef 1'den sonra kalan yarı iz süren stop'la taşınır: büyük hareket (%20-30)
+   yakalanabilir; stop fiyatın arkasından gelir. İşe yarayıp yaramadığına geçmiş veride kendisi karar verir.
 
 Yatırım tavsiyesi değildir."""
 
@@ -915,7 +919,10 @@ async def ogrendiklerim(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines.append(f"🧯 Kayıp freni AÇIK: {(brk['bitis'] + timedelta(hours=3)).strftime('%H:%M')}'e kadar mola")
     bt_sum = kb.setting(backtest.SUMMARY_KEY)
     if bt_sum:
-        lines.append(bt_sum.splitlines()[0] + " · ayrıntı: /gecmis")
+        lines.append("📼 Geçmiş veride deneme yapıyorum (sessizce, her gün) · ayrıntı: /gecmis")
+    rp = kb.setting(replay.SUMMARY_KEY)
+    if rp:
+        lines.append(rp)
     lines.append("\nKurallarım: /kurallar")
     await update.message.reply_text("\n".join(lines))
 
@@ -1029,24 +1036,31 @@ async def track_job(context: ContextTypes.DEFAULT_TYPE):
         note = await asyncio.to_thread(lambda: guard.brake_news(_kb()))
         if note:
             await broadcast(context.bot, note)
-            context.application.create_task(review_backtest(context.bot, force=True))
+            context.application.create_task(review_backtest(context.bot, force=True))  # sessiz: yalnız değişiklik
 
 
 _bt_lock = asyncio.Lock()
 
 
 async def review_backtest(bot, force: bool = False, chat_ids=None) -> str | None:
-    """Geçmiş veride deneme (ücretsiz, birkaç dakika sürebilir). Sonuç özetini gönderir."""
+    """Geçmiş veride deneme (ücretsiz, birkaç dakika sürebilir). Sessiz öğrenir: kendiliğinden çalıştığında
+    yalnız önemli bir şey değiştirdiyse kısaca yazar; istenirse (chat_ids) tam özeti gönderir."""
     if _bt_lock.locked():
         return None
     async with _bt_lock:
         try:
-            text = await asyncio.to_thread(lambda: backtest.learn(_kb(), force=force))
+            res = await asyncio.to_thread(lambda: backtest.learn(_kb(), force=force))
         except Exception:
             log.exception("geçmiş veri denemesi hatası")
             return None
-    if text:
+    if not res:
+        return None
+    text, changes = res
+    if chat_ids:
         await broadcast(bot, text, chat_ids=chat_ids)
+    elif changes:
+        await broadcast(bot, "🧠 Geçmiş veriden kendi kendime öğrendim:\n" + "\n".join(changes[:6])
+                        + "\nAyrıntı: /gecmis")
     return text
 
 
@@ -1055,11 +1069,13 @@ async def learn_job(context: ContextTypes.DEFAULT_TYPE):
     def free():
         kb = _kb()
         rule_params.review_stops(kb)
-        return rule_params.self_tune(kb)
+        return rule_params.self_tune(kb), replay.run(kb)
     try:
-        note = await asyncio.to_thread(free)
+        note, lessons = await asyncio.to_thread(free)
         if note:
             await broadcast(context.bot, f"🧠 Tecrübeden öğrendim: {note}")
+        if lessons:  # sessiz: yalnız yeni, şans dışı bir ders çıktıysa
+            await broadcast(context.bot, "\n".join(lessons))
     except Exception:
         log.exception("ücretsiz öğrenme hatası")
     await review_backtest(context.bot)  # günde bir: geçmiş veride deneme + olasılıkla ayar/saat/BTC öğrenmesi

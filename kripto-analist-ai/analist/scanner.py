@@ -50,6 +50,23 @@ def universe(limit: int = UNIVERSE_SIZE) -> list[str]:
     return [s for _, s in sorted(rows, reverse=True)[:limit]]
 
 
+def volatile_universe(limit: int = 30, exclude: set[str] | None = None) -> list[str]:
+    """Yeterince likit pariteler içinde 24 saatte EN ÇOK oynayanlar (pump/dump denemesi için)."""
+    ex = market_data._exchange(market_data.config.EXCHANGE)
+    rows = []
+    for sym, t in ex.fetch_tickers().items():
+        m = ex.markets.get(sym)
+        if not m or not m.get("spot") or not m.get("active", True) or m.get("quote") != "USDT":
+            continue
+        base = m.get("base", "")
+        if base in STABLE or base in EXCLUDE or base.endswith(LEVERAGED) or sym in (exclude or set()):
+            continue
+        hi, lo, qv = t.get("high") or 0, t.get("low") or 0, t.get("quoteVolume") or 0
+        if lo and qv >= MIN_QUOTE_VOLUME:
+            rows.append(((hi / lo - 1) * 100, sym))
+    return [s for _, s in sorted(rows, reverse=True)[:limit]]
+
+
 def score(ana: dict, ust: dict) -> tuple[float, list[str]]:
     """Alım (long) fırsatı puanı. Yüksek puan = trend uyumlu, momentum dönen, makul risk."""
     pts, why = 0.0, []

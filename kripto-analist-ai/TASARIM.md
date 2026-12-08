@@ -37,3 +37,17 @@
   plan çıkmayan sert hareketten sonra geri çekilmede giriş (3 saat) ve sert düşüş sonrası dipten alım
   (6 saat; haber yerine sert düşüşle denenir). Her strateji ayrı değerlendirilir; komisyon sonrası
   KANITLANMIŞ zarar ettiren strateji canlıda durdurulur (`backtest.strategy_ok`), her gün yeniden ölçülür.
+
+### Sessiz öğrenme, geçmiş haberler, geriye bakış ve iz süren stop
+
+- **İz süren stop** (`iz_atr`, orta vadede varsayılan 3 ATR): hedef 1'den sonra kalan yarı sabit hedef
+  yerine fiyatı geriden izleyen stop'la taşınır (üst sınır 12R). Kullanıcıya yalnız kilitlenen kâr her +1R
+  arttığında "stop'u şuraya çek" yazılır. Geçmiş veri denemesi aç/kapat/genişlet/daralt seçeneklerini dener.
+- **Olay denemesi** (`olay`): en hareketli 30 coinde son 30 gün; yalnız pump/dump, geri çekilme ve dipten
+  alım. Kısa vade sonuçlarıyla birleştirilerek strateji kararları verilir.
+- **Geçmiş haberler** (`learn_news`): botun kaydettiği haberlerden yönü belli olanlar için canlıdaki
+  "haber + teyit" ve "dipten alım" kuralları gerçek fiyatlarda oynatılır.
+- **Geriye bakış** (`replay.py`): kapanan/iptal olan gerçek sinyaller geniş stop, dar stop, iz süren stop ve
+  "hemen gir" seçenekleriyle yeniden oynatılır; fark en az 15 sinyalde şans dışıysa ders olarak kaydedilir.
+- **Sessizlik**: günlük deneme kullanıcıya yalnız bir şey değiştiğinde (ayar, saat kısıtı, strateji durdurma/
+  açma, kanıtlanma) kısa mesaj atar; tam özet `/gecmis` ile görülür.

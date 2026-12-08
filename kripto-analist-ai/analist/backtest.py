@@ -43,7 +43,11 @@ MODES = {
     "orta": {"tf": "1h", "ust": "4h", "bars": 120 * 24, "every": 1, "pump": False, "tur": "orta"},
     "uzun": {"tf": "1d", "ust": "1w", "bars": 1000, "every": 1, "pump": False, "tur": "uzun"},
 }
-SPAN_TEXT = {"kisa": "son 14 gün", "orta": "son 4 ay", "uzun": "son ~3 yıl"}
+MODES["olay"] = {"tf": "5m", "ust": "1h", "bars": 30 * 288, "every": 3, "pump": True, "tur": "anlik",
+                 "only_events": True}  # hareketli coinlerde yalnız pump/dump, geri çekilme, dipten alım
+SPAN_TEXT = {"kisa": "son 14 gün", "orta": "son 4 ay", "uzun": "son ~3 yıl", "olay": "son 30 gün"}
+EVENT_SYMBOLS = int(os.getenv("ANALIST_GECMIS_OLAY_COIN", "30"))
+_cache: dict[tuple[str, str], pd.DataFrame] = {}  # tek öğrenme turunda aynı veriyi iki kez indirmemek için
 
 
 def block_of(hour_tr: int) -> int:
@@ -63,6 +67,15 @@ def net_r(r: float, stop_pct: float) -> float:
 # ---------------- veri ----------------
 
 def fetch(symbol: str, timeframe: str, bars: int) -> pd.DataFrame:
+    hit = _cache.get((symbol, timeframe))
+    if hit is not None and len(hit) >= bars * 0.98:
+        return hit.iloc[-bars:]
+    df = _fetch(symbol, timeframe, bars)
+    _cache[(symbol, timeframe)] = df
+    return df
+
+
+def _fetch(symbol: str, timeframe: str, bars: int) -> pd.DataFrame:
     ms = TF_MS[timeframe]
     since = int(time.time() * 1000) - bars * ms
     parts = []
@@ -240,7 +253,7 @@ def simulate_symbol(sym: str, d: dict, params: dict, mode: str = "kisa", extras:
                 main = row.c15 if abs(row.c15) >= abs(row.c5) else row.c5
                 hit = {"sembol": sym, "tur": "pump" if main > 0 else "dump", "degisim_5dk": round(row.c5, 2),
                        "degisim_15dk": round(row.c15, 2), "fiyat": price}
-            elif i % cfg["every"]:
+            elif i % cfg["every"] or cfg.get("only_events"):
                 i += 1
                 continue
             for yon in (("long",) if hit and hit["tur"] == "pump" else ("short",) if hit else ("long", "short")):
@@ -298,6 +311,7 @@ VARIANTS = [  # mevcut ayarların komşuları: her biri tek bir şeyi değiştir
     ("stop_atr", +0.5), ("stop_atr", -0.5), ("hedef1_r", +0.3), ("hedef1_r", -0.3),
     ("hedef2_r", +0.5), ("hedef2_r", -0.5), ("min_puan", +1), ("sure_saat", "+%25"), ("sure_saat", "-%25"),
     ("min_stop_pct", "+%30"), ("stop_yontemi", "yapi"), ("stop_yontemi", "atr"),
+    ("iz_atr", +3), ("iz_atr", -3), ("iz_atr", +1), ("iz_atr", -1),   # iz süren stop aç/kapat/genişlet/daralt
 ]
 
 
@@ -368,7 +382,29 @@ def learn_btc(trades: list[dict], thr: float) -> tuple[str, str]:
     return v, f"BTC ters giderken (%{thr:g}+) açılan işlemler: {stats.describe(s)} → {word}"
 
 
-def learn_mode(kb: KnowledgeBase, data: dict, mode: str) -> list[str]:
+VERDICT_MARK = {"iyi": "✅", "kotu": "❌ durdurdum", "belirsiz": "➖", "az_veri": "…"}
+EVENT_TURS = ("pump", "dump", "cekilme", "dip")
+
+
+def _set_verdict(kb: KnowledgeBase, tur: str, rs: list[float], changes: list[str]) -> tuple[str, dict]:
+    """Stratejinin kararını kaydet; önemli bir değişiklik olduysa (durdurma/yeniden açma/kanıtlanma) not al."""
+    v, s = stats.verdict(rs, 10)
+    old = kb.setting(f"gecmis_strateji_{tur}")
+    kb.set_setting(f"gecmis_strateji_{tur}", v)
+    name = STRATEGY_NAME.get(tur, tur)
+    if old != v:
+        if v == "kotu":
+            changes.append(f"❌ {name} stratejisini durdurdum: {stats.describe(s)}")
+        elif old == "kotu":
+            changes.append(f"↩️ {name} stratejisini yeniden açtım (artık kanıtlanmış zarar yok): {stats.describe(s)}")
+        elif v == "iyi":
+            changes.append(f"✅ {name} komisyon sonrası kanıtlanmış artı: {stats.describe(s)}")
+    return v, s
+
+
+def learn_mode(kb: KnowledgeBase, data: dict, mode: str, changes: list[str] | None = None,
+               with_events: bool = True) -> list[str]:
+    changes = changes if changes is not None else []
     params = rule_params.load(kb, mode)
     trades = run(data, params, mode)
     kb.replace_backtest(trades, mode)
@@ -380,6 +416,7 @@ def learn_mode(kb: KnowledgeBase, data: dict, mode: str) -> list[str]:
     if new:
         rule_params.save(kb, new, f"geçmiş veri denemesi: {why}", "geçmiş veri", mode)
         lines.append(f"   🔧 Ayar değiştirdim: {why}")
+        changes.append(f"🔧 {rule_params.MODE_NAME[mode]} ayarı: {why}")
         trades = run(data, new, mode)
         kb.replace_backtest(trades, mode)
     v, _ = stats.verdict([t["r"] for t in trades], 10)
@@ -390,15 +427,14 @@ def learn_mode(kb: KnowledgeBase, data: dict, mode: str) -> list[str]:
     kb.set_setting(f"gecmis_karar_{mode}", v)
     # Strateji strateji: hangisi gerçekten kazandırıyor? Kanıtlanmış zarar ettireni canlıda durdur.
     groups: dict[str, list[float]] = {}
-    for t in trades:
-        groups.setdefault(t["kurulum"].split("|")[1], []).append(t["r"])
+    for tr in trades:
+        groups.setdefault(tr["kurulum"].split("|")[1], []).append(tr["r"])
     for tur in STRATEGIES[mode]:
-        rs = groups.get(tur, [])
-        sv, ss = stats.verdict(rs, 10)
-        kb.set_setting(f"gecmis_strateji_{tur}", sv)
+        if mode == "kisa" and tur in EVENT_TURS and with_events:
+            continue  # olay stratejileri daha fazla coinde ayrıca ölçülür (learn_events)
+        sv, ss = _set_verdict(kb, tur, groups.get(tur, []), changes)
         if mode == "kisa":
-            mark = {"iyi": "✅", "kotu": "❌ durdurdum", "belirsiz": "➖", "az_veri": "…"}[sv]
-            lines.append(f"   • {STRATEGY_NAME[tur]}: {stats.describe(ss)} {mark}")
+            lines.append(f"   • {STRATEGY_NAME[tur]}: {stats.describe(ss)} {VERDICT_MARK[sv]}")
     if mode != "kisa":
         return lines
     blocked, notes = learn_hours(trades)
@@ -410,18 +446,166 @@ def learn_mode(kb: KnowledgeBase, data: dict, mode: str) -> list[str]:
         lines.append("   🕐 Saat kısıtını kaldırdım: artık anlamlı bir saat farkı görmüyorum.")
     else:
         lines.append("   🕐 Saatler arasında anlamlı fark yok.")
+    if sorted(blocked) != sorted(old):
+        changes.append("🕐 " + ("Şu saatlerde işlem vermiyorum: " + ", ".join(block_name(b) for b in blocked)
+                               if blocked else "Saat kısıtını kaldırdım."))
     p = rule_params.load(kb, mode)
     v, note = learn_btc(trades, p["btc_filtre_pct"])
     lines.append("   ₿ " + note)
     if v == "iyi":  # filtre kâr ettiren işlemleri engelliyormuş: biraz gevşet (yavaş, sınırlar içinde)
         rule_params.save(kb, p | {"btc_filtre_pct": p["btc_filtre_pct"] + 0.5}, note, "geçmiş veri")
+        changes.append(f"₿ BTC filtresini gevşettim: {note}")
     return lines
+
+
+def learn_events(kb: KnowledgeBase, data: dict, changes: list[str]) -> list[str]:
+    """Hareketli coinlerde (30 gün) pump/dump, geri çekilme ve dipten alım: daha çok örnek = daha sağlam karar.
+    Kısa vade denemesindeki aynı stratejilerin sonuçlarıyla birleştirilir."""
+    trades = run(data, rule_params.load(kb, "kisa"), "olay")
+    kb.replace_backtest(trades, "olay")
+    base = kb.backtest_rows("kisa")
+    lines = [f"🎢 Olay stratejileri ({len(data)} hareketli coin, son 30 gün + kısa vade denemesi):"]
+    for tur in EVENT_TURS:
+        rs = [x["r"] for x in trades if x["kurulum"].split("|")[1] == tur]
+        rs += [x["r"] for x in base if x["kurulum"].split("|")[1] == tur]
+        if tur == "dip":
+            rs += [x["r"] for x in kb.backtest_rows("haber") if x["kurulum"].split("|")[1] == "dip"]
+        sv, ss = _set_verdict(kb, tur, rs, changes)
+        lines.append(f"   • {STRATEGY_NAME[tur]}: {stats.describe(ss)} {VERDICT_MARK[sv]}")
+    return lines
+
+
+# ---------------- geçmiş haberlerle deneme ----------------
+
+NEWS_DAYS = 30
+NEWS_MAX_COINS = 20
+
+
+def _news_events(kb: KnowledgeBase, bases: set[str], now: pd.Timestamp) -> list[dict]:
+    """Kayıtlı haberlerden yönü belli olanlar: [{sembol, zaman, yon, baslik}] (aynı coinde 2 saatte bir)."""
+    from . import news
+
+    rows = kb.db.execute("SELECT baslik, yayin, alinma FROM haberler").fetchall()
+    out, last = [], {}
+    for r in rows:
+        mood, macro = news.sentiment(r["baslik"] or "")
+        if not mood:
+            continue
+        ts = pd.to_datetime(r["yayin"], utc=True, errors="coerce")
+        if pd.isna(ts):
+            ts = pd.to_datetime(r["alinma"], utc=True, errors="coerce")
+        if pd.isna(ts) or ts < now - pd.Timedelta(days=NEWS_DAYS) or ts > now - pd.Timedelta(hours=6):
+            continue
+        syms = [f"{b}/USDT" for b in sorted(news.coins_in(r["baslik"], bases))] or (["BTC/USDT"] if macro else [])
+        for sym in syms[:2]:
+            out.append({"sembol": sym, "zaman": ts, "yon": "short" if mood == "kotu" else "long",
+                        "kotu": mood == "kotu", "baslik": r["baslik"]})
+    out.sort(key=lambda e: e["zaman"])
+    kept = []
+    for e in out:
+        if e["sembol"] in last and e["zaman"] - last[e["sembol"]] < pd.Timedelta(hours=2):
+            continue
+        last[e["sembol"]] = e["zaman"]
+        kept.append(e)
+    return kept
+
+
+def simulate_news(sym: str, d: dict, events: list[dict], params: dict) -> list[dict]:
+    """Her haber için canlıdaki gibi: 2 saat içinde grafik teyit ederse haber yönünde işlem; kötü haberde
+    ayrıca 6 saat içinde aşırı düşüş + dönüş olursa dipten alım."""
+    from . import watch
+
+    df, ind, lv = d["df"], d["ind"], d["lv"]
+    highs, lows, closes = df["high"].to_numpy(), df["low"].to_numpy(), df["close"].to_numpy()
+    step = pd.Timedelta(minutes=5)
+    times = [(x + step).to_pydatetime() for x in df.index]
+    rows = list(ind.itertuples())
+    idx = df.index
+    trades, busy_until = [], -1
+    for e in events:
+        k0 = int(idx.searchsorted(e["zaman"]))
+        if k0 < WARMUP or k0 >= len(df) - 2 or k0 <= busy_until:
+            continue
+        ref = float(closes[k0 - 1])
+        jobs = [("haber", e["yon"], k0 + 24)]
+        if e["kotu"]:
+            jobs.append(("dip", "long", k0 + 72))
+        for tur, yon, until in jobs:
+            for k in range(max(k0, busy_until + 1), min(until, len(df) - 2)):
+                row = rows[k]
+                if _bad(row.ust_e50, row.bbp, row.rsi_prev, row.h_prev):
+                    continue
+                cand = _cand(row, k, lv, yon)
+                if tur == "haber":
+                    c7 = cand["ana"]["degisim_%"]["7"]
+                    if (yon == "short" and c7 >= 0) or (yon == "long" and c7 <= 0):
+                        continue
+                    plan = pump.plan_from({"sembol": sym, "tur": "haber", "fiyat": float(row.fiyat)}, cand, True,
+                                          None, params)
+                else:
+                    drop = watch.DIP_MIN_DROP.get(sym, watch.DIP_DEFAULT)
+                    if (float(row.fiyat) / ref - 1) * 100 > -drop or watch.dip_turned(cand["ana"]):
+                        continue
+                    plan = pump.plan_from({"sembol": sym, "tur": "dip", "fiyat": float(row.fiyat)}, cand, True,
+                                          None, params, min_puan=-99)
+                if not plan:
+                    continue
+                s = dict(plan)
+                hours = s.pop("_sure_saat")
+                s |= {"id": 0, "durum": "bekliyor", "stop_guncel": s["stop"], "tp1_vuruldu": 0,
+                      "bitis": (times[k] + timedelta(hours=hours)).isoformat()}
+                s, j = _simulate_trade(s, k + 1, highs, lows, closes, times)
+                if s["durum"] == "kapandi":
+                    entry = s["giris_fiyati"]
+                    trades.append({
+                        "sembol": sym, "yon": s["yon"], "zaman": times[k].isoformat(timespec="minutes"),
+                        "saat": (times[k] + TR).hour,
+                        "r": net_r(float(s["r_katsayi"]), abs(entry - s["stop"]) / entry * 100),
+                        "kurulum": s["kurulum"], "puan": cand["puan"], "btc_1s": 0.0, "sonuc": s["sonuc"]})
+                busy_until = j
+                break
+    return trades
+
+
+def learn_news(kb: KnowledgeBase, changes: list[str], bases: set[str] | None = None) -> list[str]:
+    """Botun kaydettiği gerçek geçmiş haberlerle: haber + teyit ve haber sonrası dipten alım ne kazandırırdı?"""
+    now = pd.Timestamp.now(tz="UTC")
+    if bases is None:
+        bases = {s.split("/")[0] for s in scanner.universe(limit=200)} | {"BTC"}
+    events = _news_events(kb, bases, now)
+    if not events:
+        return ["📰 Geçmiş haberler: yönü belli, coin adı geçen haber yok (bot çalıştıkça birikecek)."]
+    by_sym: dict[str, list[dict]] = {}
+    for e in events:
+        by_sym.setdefault(e["sembol"], []).append(e)
+    top = sorted(by_sym, key=lambda s: -len(by_sym[s]))[:NEWS_MAX_COINS]
+    params = rule_params.load(kb, "kisa")
+    trades = []
+    for sym in top:
+        start = min(e["zaman"] for e in by_sym[sym])
+        bars = int((now - start) / pd.Timedelta(minutes=5)) + WARMUP + 10
+        try:
+            df, dfu = fetch(sym, "5m", bars), fetch(sym, "1h", bars // 12 + WARMUP)
+            if len(df) < WARMUP + 50 or len(dfu) < 60:
+                continue
+            d = {"df": df, "ind": indicators(df, dfu, "1h"), "lv": _levels(df)}
+            trades += simulate_news(sym, d, by_sym[sym], params)
+        except Exception as exc:
+            log.warning("haber denemesi verisi alınamadı %s: %s", sym, exc)
+    kb.replace_backtest(trades, "haber")
+    rs = [x["r"] for x in trades if x["kurulum"].split("|")[1] == "haber"]
+    sv, ss = _set_verdict(kb, "haber", rs, changes)
+    dips = [x["r"] for x in trades if x["kurulum"].split("|")[1] == "dip"]
+    return [f"📰 Geçmiş haberler ({len(events)} yönü belli haber, {len(top)} coin, son {NEWS_DAYS} gün):",
+            f"   • haber + grafik teyidi: {stats.describe(ss)} {VERDICT_MARK[sv]}",
+            f"   • kötü haber sonrası dipten alım: {stats.describe(stats.summarize(dips))} "
+            "(dipten alım kararına eklendi)"]
 
 
 STRATEGIES = {"kisa": ("anlik", "pump", "dump", "cekilme", "dip"), "orta": ("orta",), "uzun": ("uzun",)}
 STRATEGY_NAME = {"anlik": "anlık kural", "pump": "pump'ta long", "dump": "dump'ta short",
                  "cekilme": "geri çekilmede giriş", "dip": "sert düşüş sonrası dipten alım",
-                 "orta": "orta vade", "uzun": "uzun vade"}
+                 "haber": "haber + grafik teyidi", "orta": "orta vade", "uzun": "uzun vade"}
 
 
 def strategy_ok(kb: KnowledgeBase, tur: str) -> bool:
@@ -435,25 +619,45 @@ def mode_ok(kb: KnowledgeBase, mode: str) -> bool:
 
 
 def learn(kb: KnowledgeBase, data: dict | None = None, force: bool = False,
-          modes: tuple[str, ...] = ("kisa", "orta", "uzun")) -> str | None:
-    """Geçmiş veride dene ve öğren (günde bir, ücretsiz). Kullanıcıya gidecek kısa özet döner.
+          modes: tuple[str, ...] = ("kisa", "orta", "uzun", "haber", "olay")) -> tuple[str, list[str]] | None:
+    """Geçmiş veride dene ve öğren (günde bir, ücretsiz). (tam özet, önemli değişiklikler) döner.
+    Değişiklik listesi boşsa kullanıcıya bir şey söylenmez (sessiz öğrenme); özet /gecmis ile görülür.
     data verilirse yalnız ilk vade için kullanılır (testler için)."""
     last = kb.setting_time(RUN_KEY)
     if not force and last and (pd.Timestamp.now(tz="UTC") - pd.Timestamp(last)).total_seconds() < 20 * 3600:
         return None
     kb.set_setting(RUN_KEY, now_iso())
-    lines = ["📼 Geçmiş veride deneme (komisyon dahil, net):"]
-    symbols = None
-    for k, mode in enumerate(modes):
+    _cache.clear()
+    lines, changes = ["📼 Geçmiş veride deneme (komisyon dahil, net):"], []
+    events = "olay" in modes
+    syms: list[str] = []
+
+    def core() -> list[str]:
+        if not syms:
+            syms.extend(scanner.universe(limit=SYMBOLS))
+        return syms
+
+    def one(k: int, mode: str) -> list[str]:
+        if mode == "haber":
+            return learn_news(kb, changes)
         d = data if (data is not None and k == 0) else None
-        if d is None:
-            symbols = symbols or scanner.universe(limit=SYMBOLS)
-            d = prepare(symbols, mode)
-        if not d:
-            lines.append(f"{mode}: veri alınamadı")
-            continue
-        lines += learn_mode(kb, d, mode)
+        if mode == "olay":
+            d = d or prepare(scanner.volatile_universe(EVENT_SYMBOLS, exclude=set(core())), "olay")
+            return learn_events(kb, d, changes) if d else ["olay: veri alınamadı"]
+        d = d or prepare(core(), mode)
+        return learn_mode(kb, d, mode, changes, with_events=events) if d else [f"{mode}: veri alınamadı"]
+
+    try:
+        for k, mode in enumerate(modes):
+            try:  # bir vadenin verisi alınamazsa diğerleri yine denensin
+                lines += one(k, mode)
+            except Exception as exc:
+                log.exception("geçmiş veri denemesi (%s) hatası", mode)
+                lines.append(f"{mode}: deneme yapılamadı ({str(exc)[:60]})")
+    finally:
+        _cache.clear()
     text = "\n".join(lines)
     kb.set_setting(SUMMARY_KEY, text)
-    kb.add_note("gecmis_deneme", text, baslik="Geçmiş veride deneme", kaynak="backtest")
-    return text
+    kb.add_note("gecmis_deneme", text + ("\nDeğişiklikler: " + " | ".join(changes) if changes else ""),
+                baslik="Geçmiş veride deneme", kaynak="backtest")
+    return text, changes

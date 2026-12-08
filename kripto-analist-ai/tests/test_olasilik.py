@@ -103,8 +103,8 @@ def test_learn_with_prepared_data(tmp_path):
     ind = backtest.indicators(df5, df1h)
     ind["btc_1s"] = 0.0
     data = {"X/USDT": {"df": df5, "ind": ind, "lv": backtest._levels(df5)}}
-    text = backtest.learn(kb, data=data, force=True, modes=("kisa",))
-    assert text and "Geçmiş veride deneme" in text and "komisyon" in text
+    text, changes = backtest.learn(kb, data=data, force=True, modes=("kisa",))
+    assert "Geçmiş veride deneme" in text and "komisyon" in text and isinstance(changes, list)
     assert backtest.learn(kb, data=data, modes=("kisa",)) is None     # günde bir
     assert kb.setting(backtest.SUMMARY_KEY)
 
@@ -189,3 +189,82 @@ def test_backtest_tries_pullback_and_dip_strategies():
     lo = [t for t in backtest.run(data, rule_params.DEFAULTS | {"giris_puani": 6}) if "|anlik|" in t["kurulum"]]
     hi = [t for t in backtest.run(data, rule_params.DEFAULTS | {"giris_puani": 9}) if "|anlik|" in t["kurulum"]]
     assert len(hi) <= len(lo)
+
+
+def test_trailing_stop_lets_winner_run():
+    from analist import tracker
+    now = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+    s = {"id": 9, "sembol": "X/USDT", "yon": "long", "durum": "aktif", "giris_alt": 99, "giris_ust": 101,
+         "giris_fiyati": 100.0, "stop": 97.0, "stop_guncel": 97.0, "hedef1": 103.0, "hedef2": 136.0,
+         "tp1_vuruldu": 0, "iz_mesafe": 4.0, "kullanici": "girdi", "bitis": (now + timedelta(days=2)).isoformat()}
+    msgs = []
+    for hi, lo in ((104, 101), (112, 108), (125, 119), (126, 122)):
+        for kind, upd in tracker.step(s, hi, lo, (hi + lo) / 2, now):
+            m = tracker.message(kind, s, upd)
+            msgs.append(m[0] if m else None)
+            s = s | upd
+    assert s["durum"] == "aktif" and s["stop_guncel"] == 122.0          # stop fiyatın 4 gerisinden geliyor
+    assert any(m and "kilitlendi" in m for m in msgs)
+    for kind, upd in tracker.step(s, 123, 118, 119, now):              # geri dönüş: iz stop'ta kapanır
+        s = s | upd
+    assert s["durum"] == "kapandi" and s["r_katsayi"] > 3                # %22 hareketin yarısı yakalandı
+    # short'ta da aynı mantık (aynalama)
+    sh = s | {"yon": "short", "durum": "aktif", "giris_fiyati": 100.0, "stop": 103.0, "stop_guncel": 103.0,
+              "hedef1": 97.0, "hedef2": 64.0, "tp1_vuruldu": 0, "giris_alt": 99, "giris_ust": 101}
+    for hi, lo in ((99, 96), (90, 85)):
+        for kind, upd in tracker.step(sh, hi, lo, (hi + lo) / 2, now):
+            sh = sh | upd
+    assert sh["stop_guncel"] == 89.0 and sh["durum"] == "aktif"
+
+
+def test_news_backtest_uses_stored_news(tmp_path, monkeypatch):
+    kb = KnowledgeBase(tmp_path / "n.db")
+    n = 3000
+    idx = pd.date_range(end=pd.Timestamp.now(tz="UTC").floor("5min") - pd.Timedelta(hours=8), periods=n,
+                        freq="5min", tz="UTC")
+    rng = np.random.default_rng(4)
+    rets = rng.normal(0, 0.003, n)
+    k = n - 200                                   # haber anı
+    rets[k:k + 20] -= 0.004                       # haberden sonra düşüş
+    rets[k + 20:k + 60] += 0.003                  # ardından toparlanma
+    close = 100 * np.exp(np.cumsum(rets))
+    openp = np.r_[close[0], close[:-1]]
+    df5 = pd.DataFrame({"open": openp, "high": np.maximum(openp, close) * 1.001,
+                        "low": np.minimum(openp, close) * 0.999, "close": close,
+                        "volume": rng.uniform(100, 300, n)}, index=idx)
+    df1h = df5.resample("1h").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    monkeypatch.setattr(backtest, "fetch", lambda sym, tf, bars: df5 if tf == "5m" else df1h)
+    t_news = idx[k].isoformat()
+    kb.add_news(url="u1", kaynak="x", baslik="ABC exchange hacked, funds drained", ozet="", yayin=t_news)
+    kb.add_news(url="u2", kaynak="x", baslik="Bitcoin price today", ozet="", yayin=t_news)   # yönsüz: atlanır
+    ev = backtest._news_events(kb, {"ABC", "BTC"}, pd.Timestamp.now(tz="UTC"))
+    assert len(ev) == 1 and ev[0]["sembol"] == "ABC/USDT" and ev[0]["kotu"]
+    changes = []
+    lines = backtest.learn_news(kb, changes, bases={"ABC", "BTC"})
+    assert "Geçmiş haberler" in lines[0]
+    rows = kb.backtest_rows("haber")
+    assert rows and all(r["kurulum"].split("|")[1] in ("haber", "dip") for r in rows)
+    assert any(r["kurulum"].startswith("kural|dip|long") and r["r"] > 0 for r in rows)  # düşüş sonrası dönüş yakalandı
+
+
+def test_replay_real_signal_counterfactuals(tmp_path):
+    from analist import replay
+    kb = KnowledgeBase(tmp_path / "rp.db")
+    t0 = pd.Timestamp("2026-12-01T10:00:00Z")
+    idx = pd.date_range(t0, periods=60, freq="5min", tz="UTC")
+    # fiyat önce 98.5'e iğne atıp stop'u (99) patlatıyor, sonra 106'ya gidiyor: stop dar kalmış
+    path = [100.0] * 5 + [98.6] + list(np.linspace(99.5, 106, 54))
+    close = np.array(path)
+    df = pd.DataFrame({"open": close, "high": close + 0.2, "low": close - 0.2, "close": close, "volume": 1.0},
+                      index=idx)
+    df.iloc[5, df.columns.get_loc("low")] = 98.5
+    sid = kb.add_signal(sembol="X/USDT", yon="long", mod="kural", zaman_dilimi="5m", olusturma_fiyati=100.2,
+                        giris_alt=99.8, giris_ust=100.0, stop=99.0, hedef1=101.2, hedef2=102.0, guven=0.5,
+                        gerekce="t", bitis=(t0 + pd.Timedelta(hours=4)).isoformat(), olusturma=t0.isoformat())
+    s = kb.signal(sid)
+    res = replay.replay_signal(s, df, pd.Timedelta("5min"))
+    assert res["gercek"] < 0                    # gerçekte stop oldu
+    assert res["genis_stop"] > 0                # geniş stop'la hedefe giderdi
+    # özet: az sinyal varken ders çıkarmaz
+    kb.update_signal(sid, durum="kapandi", geriye_bakis=__import__("json").dumps(res))
+    assert replay.summarize(kb) == []

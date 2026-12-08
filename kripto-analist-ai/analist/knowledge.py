@@ -146,7 +146,8 @@ class KnowledgeBase:
         for name, ddl in (("yon", "TEXT NOT NULL DEFAULT 'long'"), ("kullanici", "TEXT"),
                           ("kullanici_giris", "REAL"), ("kullanici_cikis", "REAL"),
                           ("kaldirac", "REAL NOT NULL DEFAULT 1"), ("kurulum", "TEXT"),
-                          ("stop_sonrasi", "TEXT")):
+                          ("stop_sonrasi", "TEXT"), ("iz_mesafe", "REAL"),
+                          ("geriye_bakis", "TEXT")):
             if name not in cols:
                 self.db.execute(f"ALTER TABLE sinyaller ADD COLUMN {name} {ddl}")
         bt_cols = {r["name"] for r in self.db.execute("PRAGMA table_info(gecmis_deneme)")}
@@ -340,10 +341,10 @@ class KnowledgeBase:
     def add_signal(self, **s) -> int:
         cur = self.db.execute(
             "INSERT INTO sinyaller(sembol, yon, mod, zaman_dilimi, olusturma, bitis, olusturma_fiyati, giris_alt,"
-            " giris_ust, stop, stop_guncel, hedef1, hedef2, guven, gerekce, kaldirac, kurulum) VALUES (:sembol, :yon, :mod,"
-            " :zaman_dilimi, :olusturma, :bitis, :olusturma_fiyati, :giris_alt, :giris_ust, :stop, :stop, :hedef1,"
-            " :hedef2, :guven, :gerekce, :kaldirac, :kurulum)",
-            {"olusturma": now_iso(), "yon": "long", "kaldirac": 1, "kurulum": None, **s},
+            " giris_ust, stop, stop_guncel, hedef1, hedef2, guven, gerekce, kaldirac, kurulum, iz_mesafe) VALUES (:sembol,"
+            " :yon, :mod, :zaman_dilimi, :olusturma, :bitis, :olusturma_fiyati, :giris_alt, :giris_ust, :stop, :stop,"
+            " :hedef1, :hedef2, :guven, :gerekce, :kaldirac, :kurulum, :iz_mesafe)",
+            {"olusturma": now_iso(), "yon": "long", "kaldirac": 1, "kurulum": None, "iz_mesafe": None, **s},
         )
         self.db.commit()
         return cur.lastrowid

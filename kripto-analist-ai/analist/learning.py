@@ -325,6 +325,7 @@ def tune_rule_params(kb: KnowledgeBase, force: bool = False) -> str | None:
         f"Stop sonrası incelemeler: {json.dumps({r[0]: r[1] for r in reviews}, ensure_ascii=False)}\n"
         f"Kurulum türü istatistikleri: {json.dumps(kb.setup_stats(), ensure_ascii=False)}\n\n"
         f"## Geçmiş veride deneme (backtest) sonucu\n{kb.setting('gecmis_deneme_ozet') or 'henüz yok'}\n\n"
+        f"## Geriye bakış (gerçek sinyaller farklı ayarlarla)\n{kb.setting('geriye_bakis_ozet') or 'henüz yok'}\n\n"
         f"## Kural defterin\n{kb.playbook()}\n\n"
         "## Kitaplardan risk yönetimi / teknik / psikoloji dersleri\n"
         + "\n".join(_lesson_line(r) for r in lessons)

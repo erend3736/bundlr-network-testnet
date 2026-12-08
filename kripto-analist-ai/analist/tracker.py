@@ -80,6 +80,13 @@ def _step_long(s: dict, high: float, low: float, last: float, now: datetime) -> 
             upd = {"tp1_vuruldu": 1, "stop_guncel": s["giris_fiyati"]}
             events.append(("tp1", upd))
             s = s | upd
+        trail = s.get("iz_mesafe")
+        if s["tp1_vuruldu"] and trail:  # iz süren stop: fiyat lehimize gittikçe stop da arkasından gelir
+            new_stop = high - trail
+            if new_stop > s["stop_guncel"]:
+                upd = {"stop_guncel": new_stop}
+                events.append(("iz", upd))
+                s = s | upd
         if s["tp1_vuruldu"] and high >= s["hedef2"]:
             events.append(_close("tp2", "hedef2", s, s["hedef2"]))
             return events
@@ -138,6 +145,20 @@ def message(kind: str, s: dict, upd: dict) -> tuple[str, list[tuple[str, str]] |
     side = "SHORT" if is_short else "LONG"
     close_word = "KAPAT (geri al)" if is_short else "SAT"
 
+    if kind == "iz":  # iz süren stop: yalnız kilitlenen kâr her +1R arttığında (girdiyse) haber ver
+        if user != "girdi":
+            return None
+        sign = -1 if is_short else 1
+        entry, risk = s["giris_fiyati"], abs(s["giris_fiyati"] - s["stop"])
+        if not risk:
+            return None
+        old = int(sign * (s["stop_guncel"] - entry) / risk)
+        new = int(sign * (upd["stop_guncel"] - entry) / risk)
+        if new <= max(old, 0):
+            return None
+        return (f"🔒 #{sid} {sym}: stop'u {fmt(upd['stop_guncel'])} seviyesine çek. "
+                f"En kötü ihtimalle bile kalan yarıda +{new}R kâr kilitlendi; fiyat gittikçe takip ediyorum."), None
+
     if user == "girmedi":  # ara mesaj yok; yalnız sonuç notu
         if kind in ("tp2", "stop", "sure"):
             return f"ℹ️ #{sid} {sym} ({side}, girmediğin sinyal) sonucu: {upd['r_katsayi']:+}R", None
@@ -158,9 +179,12 @@ def message(kind: str, s: dict, upd: dict) -> tuple[str, list[tuple[str, str]] |
             [("✅ Girdim", f"g:{sid}"), ("❌ Girmedim", f"n:{sid}")],
         )
     if kind == "tp1":
+        rest = (f"Kalan yarıyı iz süren stop'la taşıyorum: fiyat gittikçe stop'u arkasından getireceğim "
+                f"(büyük hareket yakalanabilsin, en fazla {fmt(s['hedef2'])})" if s.get("iz_mesafe")
+                else f"Kalan yarı için hedef 2: {fmt(s['hedef2'])}")
         txt = (f"💰 HEDEF 1 — #{sid} {sym} {fmt(s['hedef1'])}\n"
                f"{'👉 ŞİMDİ' if user == 'girdi' else 'Önerilen:'} pozisyonun YARISINI {close_word}, "
-               f"stop'u girişe ({fmt(upd['stop_guncel'])}) çek. Kalan yarı için hedef 2: {fmt(s['hedef2'])}"
+               f"stop'u girişe ({fmt(upd['stop_guncel'])}) çek. {rest}"
                + _pnl_pct(s, s["hedef1"]))
         return txt, ([("✅ Yarısını kapattım", f"h:{sid}"), ("🚪 Tamamen çıktım", f"c:{sid}")]
                      if user == "girdi" else None)
@@ -169,6 +193,9 @@ def message(kind: str, s: dict, upd: dict) -> tuple[str, list[tuple[str, str]] |
                 f"{_pnl_pct(s, s['hedef2'])} · sonuç {upd['r_katsayi']:+}R"), None
     if kind == "stop":
         if upd["sonuc"] == "tp1_basabas":
+            if upd["r_katsayi"] > 0.9 and s.get("iz_mesafe"):
+                return (f"🎯 ŞİMDİ {close_word} — #{sid} {sym} iz süren stop'a geldi ({fmt(upd['cikis_fiyati'])}). "
+                        f"Kalan yarıyı kapat{_pnl_pct(s, upd['cikis_fiyati'])}. Sonuç: {upd['r_katsayi']:+}R"), None
             return (f"🟡 ŞİMDİ {close_word} — #{sid} {sym} girişe geri döndü ({fmt(upd['cikis_fiyati'])}). "
                     f"Kalan yarıyı başa baş kapat. Sonuç: {upd['r_katsayi']:+}R"), None
         return (f"🛑 ŞİMDİ STOP OL — #{sid} {sym} stop seviyesi {fmt(upd['cikis_fiyati'])}. "

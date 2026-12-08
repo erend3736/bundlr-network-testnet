@@ -121,6 +121,8 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
     from .rule_params import DEFAULTS, describe
 
     p = params or DEFAULTS
+    if hit.get("tur") == "dip":  # dipten dönüş hızlı olur: girişi fiyata yakın tut (küçük bir geri çekilme yeter)
+        p = p | {"giris_yakin_atr": 0.0, "giris_uzak_atr": 0.6}
     yon = {"pump": "long", "dump": "short"}.get(hit["tur"], cand["yon"])
     need = p["min_puan"] if min_puan is None else min_puan
     if cand["yon"] != yon or cand["puan"] < need:
@@ -166,7 +168,9 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
                    f"(en fazla %{p['max_stop_pct']:g}); ödül/risk kötü")
         return None  # gereken stop çok geniş: ödül/risk kötü, plan yok
     stop = mid - sign * risk
-    h1, h2 = mid + sign * p["hedef1_r"] * risk, mid + sign * p["hedef2_r"] * risk
+    trail = float(p.get("iz_atr") or 0) * atr
+    # İz süren stop varsa hedef 2 yalnız üst sınırdır (12R): kalan yarı büyük harekete kadar taşınabilir
+    h1, h2 = mid + sign * p["hedef1_r"] * risk, mid + sign * (12 if trail else p["hedef2_r"]) * risk
     if min(lo, stop, h1, h2) <= 0:
         return None
     stop_pct = risk / mid * 100
@@ -176,7 +180,7 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
     return {
         "sembol": hit["sembol"], "yon": yon, "kaldirac": lev, "mod": "kural", "zaman_dilimi": tf,
         "olusturma_fiyati": price, "giris_alt": lo, "giris_ust": hi, "stop": stop, "hedef1": h1, "hedef2": h2,
-        "guven": conf, "kurulum": setup_key(hit, cand), "_sure_saat": p["sure_saat"],
+        "guven": conf, "kurulum": setup_key(hit, cand), "_sure_saat": p["sure_saat"], "iz_mesafe": trail or None,
         "gerekce": (f"KURAL TABANLI (Claude incelemedi): {what}, kural puanı {cand['puan']} "
                     f"({', '.join(cand['nedenler'][:3])}). Zirve kovalanmaz; "
                     f"{'geri çekilmede' if yon == 'long' else 'tepkide'} giriş, stop {how} ile. Tecrübe: {lesson}."),

@@ -356,8 +356,9 @@ def signal_text(s: dict) -> str:
         f"{'Short' if short else 'Alım'} bölgesi: {fmt(s['giris_alt'])} – {fmt(s['giris_ust'])}  (şu an {fmt(s['olusturma_fiyati'])})\n"
         f"🛑 Stop: {fmt(s['stop'])}  (-%{pct(s['stop']):.1f})\n"
         f"🎯 Hedef 1: {fmt(s['hedef1'])}  (+%{pct(s['hedef1']):.1f})\n"
-        f"🎯 Hedef 2: {fmt(s['hedef2'])}  (+%{pct(s['hedef2']):.1f})\n"
-        f"Güven: %{s['guven']*100:.0f} · ⏱ İşlem süresi: ~{_hours(s)} saat (en geç {_tr_time(s['bitis'])})\n"
+        + (f"🎯 Hedef 2: iz süren stop (kalan yarı büyük harekete kadar taşınır, en fazla +%{pct(s['hedef2']):.0f})\n"
+           if s.get("iz_mesafe") else f"🎯 Hedef 2: {fmt(s['hedef2'])}  (+%{pct(s['hedef2']):.1f})\n")
+        + f"Güven: %{s['guven']*100:.0f} · ⏱ İşlem süresi: ~{_hours(s)} saat (en geç {_tr_time(s['bitis'])})\n"
         f"Neden: {_short(s['gerekce'], 220)}\n"
         f"💼 Kasa yönetimi: 100$ kasada en fazla {margin_for(stop_pct, lev):.0f}$ teminat"
         f"{f' × {lev:g}x' if lev > 1 else ''} (stop olursa kasanın %{risk_pct(stop_pct, lev):.1f}'i gider)\n"

@@ -32,6 +32,8 @@ DEFAULTS = {
     "sure_saat": 3.0,
     "max_kaldirac": 2.0,
     "btc_filtre_pct": 1.0,      # BTC son 1 saatte bu kadar % düştüyse altcoin long yok (yükseldiyse short yok)
+    "iz_atr": 0.0,              # >0: hedef 1'den sonra kalan yarı iz süren stop'la (bu kadar ATR geriden) taşınır,
+                                #     büyük hareketler (%20-30) yakalanabilsin; 0 = sabit hedef 2
 }
 
 # Güvenlik sınırları: bot bu aralıkların dışına çıkamaz
@@ -40,7 +42,7 @@ BOUNDS = {
     "giris_yakin_atr": (0.0, 2.0), "giris_uzak_atr": (0.5, 3.0),
     "hedef1_r": (0.8, 2.5), "hedef2_r": (1.5, 5.0), "min_puan": (3.0, 9.0), "giris_puani": (6.0, 10.0),
     "long_max_rsi": (60.0, 95.0), "short_min_rsi": (5.0, 40.0), "sure_saat": (1.0, 6.0),
-    "max_kaldirac": (1.0, 3.0), "btc_filtre_pct": (0.5, 3.0),
+    "max_kaldirac": (1.0, 3.0), "btc_filtre_pct": (0.5, 3.0), "iz_atr": (0.0, 6.0),
 }
 METHODS = {"atr", "yapi"}
 KEY = "kural_parametreleri"
@@ -51,7 +53,7 @@ MODES = ("kisa", "orta", "uzun")
 MODE_DEFAULTS = {
     "kisa": {},
     "orta": {"stop_atr": 2.0, "min_stop_pct": 1.5, "max_stop_pct": 8.0, "giris_yakin_atr": 0.3,
-             "giris_uzak_atr": 1.0, "sure_saat": 48.0, "max_kaldirac": 2.0},
+             "giris_uzak_atr": 1.0, "sure_saat": 48.0, "max_kaldirac": 2.0, "iz_atr": 3.0},
     "uzun": {"stop_atr": 2.0, "min_stop_pct": 4.0, "max_stop_pct": 20.0, "giris_yakin_atr": 0.2,
              "giris_uzak_atr": 0.8, "sure_saat": 336.0, "max_kaldirac": 1.0},
 }
@@ -128,6 +130,7 @@ LABELS = {
     "giris_puani": "seçicilik (en düşük tarama puanı)",
     "long_max_rsi": "long için en yüksek RSI", "short_min_rsi": "short için en düşük RSI",
     "sure_saat": "süre (saat)", "max_kaldirac": "en fazla kaldıraç", "btc_filtre_pct": "BTC filtresi %",
+    "iz_atr": "iz süren stop (ATR, 0=kapalı)",
 }
 
 
@@ -141,7 +144,8 @@ def describe(p: dict) -> str:
             f"Hedef {p['hedef1_r']:g}R / {p['hedef2_r']:g}R · Giriş {p['giris_yakin_atr']:g}-{p['giris_uzak_atr']:g} ATR geride · "
             f"Tarama puanı ≥ {p['giris_puani']:g} (pump ≥ {p['min_puan']:g}) · Long RSI < {p['long_max_rsi']:g}, Short RSI > {p['short_min_rsi']:g} · "
             f"{p['sure_saat']:g} saat · en fazla {p['max_kaldirac']:g}x · "
-            f"BTC 1 saatte %{p['btc_filtre_pct']:g} ters giderse işlem yok")
+            f"BTC 1 saatte %{p['btc_filtre_pct']:g} ters giderse işlem yok"
+            + (f" · hedef 1'den sonra iz süren stop ({p['iz_atr']:g} ATR)" if p.get("iz_atr") else ""))
 
 
 # ---------------- Kredisiz öğrenme: stop sonrası ne oldu? ----------------
