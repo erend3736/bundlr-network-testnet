@@ -47,6 +47,7 @@ MODES["olay"] = {"tf": "5m", "ust": "1h", "bars": 30 * 288, "every": 3, "pump": 
                  "only_events": True}  # hareketli coinlerde yalnız pump/dump, geri çekilme, dipten alım
 SPAN_TEXT = {"kisa": "son 14 gün", "orta": "son 4 ay", "uzun": "son ~3 yıl", "olay": "son 30 gün"}
 EVENT_SYMBOLS = int(os.getenv("ANALIST_GECMIS_OLAY_COIN", "30"))
+FAIR_SYMBOLS = int(os.getenv("ANALIST_GECMIS_ADIL_COIN", "20"))  # sağlamlık testi için hacme göre coinler
 _cache: dict[tuple[str, str], pd.DataFrame] = {}  # tek öğrenme turunda aynı veriyi iki kez indirmemek için
 
 
@@ -291,7 +292,8 @@ def simulate_symbol(sym: str, d: dict, params: dict, mode: str = "kisa", extras:
                 "sembol": sym, "yon": s["yon"], "zaman": times[i].isoformat(timespec="minutes"),
                 "saat": (times[i] + TR).hour, "r": net_r(float(s["r_katsayi"]), stop_pct),
                 "kurulum": s["kurulum"], "puan": s["_puan"],
-                "btc_1s": 0.0 if _bad(row.btc_1s) else round(float(row.btc_1s), 2), "sonuc": s["sonuc"]})
+                "btc_1s": 0.0 if _bad(row.btc_1s) else round(float(row.btc_1s), 2), "sonuc": s["sonuc"],
+                "stop_pct": round(stop_pct, 3)})
         watches = []  # işlem sırasında takip yapılmaz (canlıda da açık işlem varken bekler)
         i = j + 1  # aynı coinde aynı anda tek işlem (sonuçlar birbirinden bağımsız kalsın)
     return trades
@@ -458,7 +460,54 @@ def learn_mode(kb: KnowledgeBase, data: dict, mode: str, changes: list[str] | No
     return lines
 
 
-def learn_events(kb: KnowledgeBase, data: dict, changes: list[str]) -> list[str]:
+SLIPS = (0.3, 0.6)   # sağlamlık testi: hızlı harekette ek kayma (giriş + çıkış toplam, %)
+RECENT_DAYS = 3      # coinler bugünkü oynaklığa göre seçildi: son günler en çok bu yüzden şişer
+
+
+def _slip(t: dict, pct: float) -> float:
+    sp = t.get("stop_pct") or 0
+    return round(t["r"] - pct / sp, 3) if sp > 0 else t["r"]
+
+
+def robustness(trades: list[dict], fair: list[dict] | None, nfair: int = 0) -> tuple[list[str], dict]:
+    """Pump/dump sonucu şişmiş mi? 1) daha kötü dolum (ek kayma) 2) bugünkü oynaklık etkisi olmayan
+    eski günler 3) oynaklığa göre değil hacme göre seçilmiş başka coinler. (satırlar, {tur: kayma sonrası karar})"""
+    lines, out = ["   🔬 Sağlamlık testi (pump/dump şişmiş mi?):"], {}
+    last = max((t["zaman"] for t in trades), default="")
+    cut = (pd.Timestamp(last) - pd.Timedelta(days=RECENT_DAYS)).isoformat(timespec="minutes") if last else ""
+    for tur in ("pump", "dump"):
+        tt = [t for t in trades if t["kurulum"].split("|")[1] == tur]
+        name = STRATEGY_NAME[tur]
+        if len(tt) < 5:
+            lines.append(f"     {name}: işlem az, test yapılamadı")
+            continue
+        out[tur + "_ham"] = stats.verdict([t["r"] for t in tt], 10)[0]
+        for pct in SLIPS:
+            v, ss = stats.verdict([_slip(t, pct) for t in tt], 10)
+            lines.append(f"     {name}, %{pct} daha kötü dolumla: {stats.describe(ss)} {VERDICT_MARK[v].split()[0]}")
+            if pct == SLIPS[0]:
+                out[tur] = v
+        old = [t["r"] for t in tt if t["zaman"] < cut]
+        v, ss = stats.verdict(old, 10)
+        lines.append(f"     {name}, son {RECENT_DAYS} gün hariç: {stats.describe(ss)} {VERDICT_MARK[v].split()[0]}")
+        if fair is not None:
+            ff = [_slip(t, SLIPS[0]) for t in fair if t["kurulum"].split("|")[1] == tur]
+            v, ss = stats.verdict(ff, 10)
+            lines.append(f"     {name}, hacme göre seçilmiş başka {nfair} coinde (+%{SLIPS[0]} kayma): "
+                         f"{stats.describe(ss)} {VERDICT_MARK[v].split()[0]}")
+            out[tur + "_baska"] = v
+    good = [t for t in ("pump", "dump") if out.get(t) == "iyi" and out.get(t + "_baska", "iyi") == "iyi"]
+    weak = [t for t in ("pump", "dump") if out.get(t + "_ham") == "iyi" and t not in good]
+    if good:
+        lines.append("     ✅ Sağlam: " + ", ".join(STRATEGY_NAME[t] for t in good)
+                     + " kötü dolumda ve başka coinlerde de artıda kaldı")
+    if weak:
+        lines.append("     ⚠️ Şişmiş olabilir: " + ", ".join(STRATEGY_NAME[t] for t in weak)
+                     + " zorlaştırınca kanıtı kayboluyor, canlı sonuçlara güvenmeden büyük risk alma")
+    return lines, out
+
+
+def learn_events(kb: KnowledgeBase, data: dict, changes: list[str], fair: dict | None = None) -> list[str]:
     """Hareketli coinlerde (30 gün) pump/dump, geri çekilme ve dipten alım: daha çok örnek = daha sağlam karar.
     Kısa vade denemesindeki aynı stratejilerin sonuçlarıyla birleştirilir."""
     trades = run(data, rule_params.load(kb, "kisa"), "olay")
@@ -472,6 +521,18 @@ def learn_events(kb: KnowledgeBase, data: dict, changes: list[str]) -> list[str]
             rs += [x["r"] for x in kb.backtest_rows("haber") if x["kurulum"].split("|")[1] == "dip"]
         sv, ss = _set_verdict(kb, tur, rs, changes)
         lines.append(f"   • {STRATEGY_NAME[tur]}: {stats.describe(ss)} {VERDICT_MARK[sv]}")
+    fair_trades = run(fair, rule_params.load(kb, "kisa"), "olay") if fair else None
+    rl, rv = robustness(trades, fair_trades, len(fair or {}))
+    lines += rl
+    for tur in ("pump", "dump"):
+        if tur not in rv:
+            continue
+        robust = rv[tur] == "iyi" and rv.get(tur + "_baska", "iyi") == "iyi"
+        old = kb.setting(f"gecmis_saglam_{tur}")
+        kb.set_setting(f"gecmis_saglam_{tur}", "evet" if robust else "hayir")
+        if old and old != ("evet" if robust else "hayir"):
+            changes.append(f"🔬 {STRATEGY_NAME[tur]}: " + ("zorlaştırılmış testte de sağlam çıktı" if robust
+                           else "zorlaştırılmış testte kanıtı kayboldu, temkinli ol"))
     return lines
 
 
@@ -643,7 +704,17 @@ def learn(kb: KnowledgeBase, data: dict | None = None, force: bool = False,
         d = data if (data is not None and k == 0) else None
         if mode == "olay":
             d = d or prepare(scanner.volatile_universe(EVENT_SYMBOLS, exclude=set(core())), "olay")
-            return learn_events(kb, d, changes) if d else ["olay: veri alınamadı"]
+            if not d:
+                return ["olay: veri alınamadı"]
+            fair = None
+            if data is None:  # oynaklığa göre değil hacme göre seçilmiş başka coinler (seçim etkisi yok)
+                try:
+                    pool = [x for x in scanner.universe(limit=SYMBOLS + FAIR_SYMBOLS + len(d))[SYMBOLS:]
+                            if x not in d][:FAIR_SYMBOLS]
+                    fair = prepare(pool, "olay") or None
+                except Exception as exc:
+                    log.warning("sağlamlık testi verisi alınamadı: %s", exc)
+            return learn_events(kb, d, changes, fair)
         d = d or prepare(core(), mode)
         return learn_mode(kb, d, mode, changes, with_events=events) if d else [f"{mode}: veri alınamadı"]
 

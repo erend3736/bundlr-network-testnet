@@ -51,3 +51,11 @@
   "hemen gir" seçenekleriyle yeniden oynatılır; fark en az 15 sinyalde şans dışıysa ders olarak kaydedilir.
 - **Sessizlik**: günlük deneme kullanıcıya yalnız bir şey değiştiğinde (ayar, saat kısıtı, strateji durdurma/
   açma, kanıtlanma) kısa mesaj atar; tam özet `/gecmis` ile görülür.
+
+## Pump/dump sağlamlık testi
+Olay denemesinde pump/dump sonucu "şişmiş mi" diye üç şekilde zorlanır (ücretsiz, /gecmis içinde):
+1. Daha kötü dolum: işlem başına %0.3 ve %0.6 ek kayma (hızlı harekette gerçek dolum).
+2. Son 3 gün hariç: coinler bugünkü 24 saatlik oynaklığa göre seçildiği için en çok son günler şişer.
+3. Başka coinler: oynaklığa göre değil hacme göre seçilmiş 20 coin (seçim etkisi yok), +%0.3 kayma ile.
+%0.3 kaymada ve başka coinlerde de "iyi" kalırsa "sağlam", artı görünüp zorlaştırınca kanıtı kaybolursa
+"şişmiş olabilir" denir. Durum değişince (gecmis_saglam_<tur>) kullanıcıya tek satır bildirilir.
