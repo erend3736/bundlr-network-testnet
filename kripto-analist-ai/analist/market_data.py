@@ -60,6 +60,36 @@ def futures_symbol(symbol: str) -> str | None:
         return None
 
 
+_funding_cache: dict[str, tuple[float, float | None]] = {}
+
+
+def funding_pct(symbol: str, max_age: int = 300) -> float | None:
+    """Vadeli fonlama oranı (% / 8 saat), 5 dk önbellekli. Vadeli yoksa ya da alınamazsa None."""
+    import time
+
+    hit = _funding_cache.get(symbol)
+    if hit and time.time() - hit[0] < max_age:
+        return hit[1]
+    val = None
+    try:
+        fs = futures_symbol(symbol)
+        if fs:
+            val = round(float(_futures().fetch_funding_rate(fs)["fundingRate"]) * 100, 4)
+    except Exception:
+        val = None
+    _funding_cache[symbol] = (time.time(), val)
+    return val
+
+
+def funding_history(symbol: str, since_ms: int) -> list[tuple[int, float]]:
+    """Geçmiş fonlama oranları [(zaman_ms, %)] (geçmiş veride deneme için)."""
+    fs = futures_symbol(symbol)
+    if not fs:
+        return []
+    rows = _futures().fetch_funding_rate_history(fs, since=since_ms, limit=1000)
+    return [(int(r["timestamp"]), float(r["fundingRate"]) * 100) for r in rows if r.get("fundingRate") is not None]
+
+
 def futures_info(symbol: str) -> dict:
     """Vadeli piyasa durumu: fonlama oranı ve açık pozisyon (kalabalık tarafı anlamak için)."""
     fs = futures_symbol(symbol)

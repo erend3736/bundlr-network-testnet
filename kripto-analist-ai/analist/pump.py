@@ -8,6 +8,7 @@ from collections import deque
 
 from . import market_data, scanner
 
+PUMP_1M = float(os.getenv("ANALIST_PUMP_1DK", "2.5"))   # 1 dakikada en az % hareket (erken yakalama)
 PUMP_5M = float(os.getenv("ANALIST_PUMP_5DK", "4"))     # 5 dakikada en az % hareket
 PUMP_15M = float(os.getenv("ANALIST_PUMP_15DK", "7"))   # 15 dakikada en az % hareket
 MIN_VOLUME = float(os.getenv("ANALIST_PUMP_MIN_HACIM", "3000000"))  # 24s USDT hacmi
@@ -42,15 +43,17 @@ def detect(prices: dict[str, tuple[float, float]], now: float | None = None) -> 
             h.popleft()
         if qv < MIN_VOLUME or now - _alerted.get(sym, 0) < ALERT_COOLDOWN:
             continue
-        c5, c15 = _change(h, now, 5 * 60), _change(h, now, 15 * 60)
-        hit = (c5 is not None and abs(c5) >= PUMP_5M) or (c15 is not None and abs(c15) >= PUMP_15M)
+        c1, c5, c15 = _change(h, now, 60), _change(h, now, 5 * 60), _change(h, now, 15 * 60)
+        hit = ((c1 is not None and abs(c1) >= PUMP_1M) or (c5 is not None and abs(c5) >= PUMP_5M)
+               or (c15 is not None and abs(c15) >= PUMP_15M))
         if hit:
             _alerted[sym] = now
-            main = c15 if c15 is not None and abs(c15) >= abs(c5 or 0) else c5
-            out.append({"sembol": sym, "degisim_5dk": None if c5 is None else round(c5, 2),
+            main = max((c for c in (c15, c5, c1) if c is not None), key=abs)
+            out.append({"sembol": sym, "degisim_1dk": None if c1 is None else round(c1, 2),
+                        "degisim_5dk": None if c5 is None else round(c5, 2),
                         "degisim_15dk": None if c15 is None else round(c15, 2),
                         "tur": "pump" if main > 0 else "dump", "fiyat": last, "hacim_24s": qv})
-    out.sort(key=lambda r: -max(abs(r["degisim_5dk"] or 0), abs(r["degisim_15dk"] or 0)))
+    out.sort(key=lambda r: -max(abs(r["degisim_1dk"] or 0), abs(r["degisim_5dk"] or 0), abs(r["degisim_15dk"] or 0)))
     return out
 
 
@@ -70,6 +73,37 @@ def poll() -> list[dict]:
     last_prices.clear()
     last_prices.update({s: v[0] for s, v in prices.items()})
     return detect(prices)
+
+
+def move_of(hit: dict) -> float | None:
+    """Hareketin büyüklüğü: en uzun ölçülmüş süredeki değişim (15 dk > 5 dk > 1 dk)."""
+    for k in ("degisim_15dk", "degisim_5dk", "degisim_1dk"):
+        if hit.get(k) is not None:
+            return hit[k]
+    return None
+
+
+# Fonlama (funding) oranı: vadelide long'lar short'lara (pozitifse) ya da tersi her 8 saatte öder.
+# Çok yüksekse herkes aynı taraftadır: o yönde girmek kalabalığa katılmaktır, ters dönüşte toplu
+# likidasyon olur. Eşik geçmiş veride de sınanır (backtest.funding_test).
+FUNDING_MAX = float(os.getenv("ANALIST_FONLAMA_MAX", "0.05"))  # % / 8 saat (normal: %0.01)
+
+
+def crowded(yon: str, fr: float | None, limit: float = FUNDING_MAX) -> bool:
+    return fr is not None and ((yon == "long" and fr >= limit) or (yon == "short" and fr <= -limit))
+
+
+def funding_note(yon: str, fr: float | None, limit: float = FUNDING_MAX) -> tuple[str | None, str]:
+    """(engel nedeni ya da None, kısa yorum)."""
+    if fr is None:
+        return None, ""
+    if crowded(yon, fr, limit):
+        side = "long" if yon == "long" else "short"
+        return (f"fonlama %{fr:+.3f}: {side} tarafı aşırı kalabalık, ters dönüşte toplu likidasyon riski",
+                f"fonlama %{fr:+.3f} (kalabalık)")
+    if (yon == "short" and fr >= limit / 2) or (yon == "long" and fr <= -limit / 2):
+        return None, f"fonlama %{fr:+.3f}: karşı taraf kalabalık, likidasyonlar hareketi hızlandırabilir"
+    return None, f"fonlama %{fr:+.3f} (dengeli)"
 
 
 MIN_SAMPLES = 10  # bir kurulum hakkında karar vermek için gereken en az işlem (canlı + geçmiş veri denemesi)
@@ -142,6 +176,10 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
     if not ok:
         why.append(lesson)
         return None
+    block, fnote = funding_note(yon, hit.get("fonlama"), hit.get("fonlama_max", FUNDING_MAX))
+    if block:
+        why.append(block)
+        return None
     price, atr = float(a["fiyat"]), float(a["atr14"])
     if atr <= 0:
         why.append("veri yetersiz")
@@ -175,13 +213,15 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
         return None
     stop_pct = risk / mid * 100
     lev = min(p["max_kaldirac"], safe_leverage(stop_pct)) if has_futures else 1.0
-    move = hit.get("degisim_5dk") if hit.get("degisim_5dk") is not None else hit.get("degisim_15dk")
+    move = move_of(hit)
     what = f"{hit['tur']} %{move:+.1f}" if move is not None else f"{hit['tur']} {yon}"
     return {
         "sembol": hit["sembol"], "yon": yon, "kaldirac": lev, "mod": "kural", "zaman_dilimi": tf,
         "olusturma_fiyati": price, "giris_alt": lo, "giris_ust": hi, "stop": stop, "hedef1": h1, "hedef2": h2,
         "guven": conf, "kurulum": setup_key(hit, cand), "_sure_saat": p["sure_saat"], "iz_mesafe": trail or None,
+        "fonlama": hit.get("fonlama"),
         "gerekce": (f"KURAL TABANLI (Claude incelemedi): {what}, kural puanı {cand['puan']} "
                     f"({', '.join(cand['nedenler'][:3])}). Zirve kovalanmaz; "
-                    f"{'geri çekilmede' if yon == 'long' else 'tepkide'} giriş, stop {how} ile. Tecrübe: {lesson}."),
+                    f"{'geri çekilmede' if yon == 'long' else 'tepkide'} giriş, stop {how} ile."
+                    + (f" {fnote[0].upper()}{fnote[1:]}." if fnote else "") + f" Tecrübe: {lesson}."),
     }

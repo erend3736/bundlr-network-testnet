@@ -521,6 +521,65 @@ def robustness(trades: list[dict], fair: list[dict] | None, nfair: int = 0) -> t
     return lines, out
 
 
+FUNDING_KEY = "fonlama_filtresi"   # acik | kapali (geçmiş veride kalabalık tarafa girmek daha İYİ çıkarsa kapanır)
+
+
+def funding_ok(kb: KnowledgeBase) -> bool:
+    return kb.setting(FUNDING_KEY) != "kapali"
+
+
+def funding_at(hist: list[tuple[int, float]], t_ms: int) -> float | None:
+    """t anında geçerli (son ödenmiş) fonlama oranı."""
+    last = None
+    for ts, fr in hist:
+        if ts > t_ms:
+            break
+        last = fr
+    return last
+
+
+def funding_test(kb: KnowledgeBase, trades: list[dict], changes: list[str],
+                 hist: dict[str, list[tuple[int, float]]] | None = None) -> list[str]:
+    """Pump/dump işlemlerini o andaki fonlama oranına göre ayır: kalabalık tarafa girilenler gerçekten kötü mü?
+    hist verilmezse borsadan indirilir (testlerde elle verilir)."""
+    tt = [t for t in trades if t["kurulum"].split("|")[1] in ("pump", "dump")]
+    if not tt:
+        return []
+    if hist is None:
+        hist = {}
+        first = min(pd.Timestamp(t["zaman"]) for t in tt) - pd.Timedelta(hours=9)
+        for sym in sorted({t["sembol"] for t in tt}):
+            try:
+                hist[sym] = market_data.funding_history(sym, int(first.timestamp() * 1000))
+            except Exception as exc:
+                log.warning("fonlama geçmişi alınamadı %s: %s", sym, exc)
+    crowd, rest, unknown = [], [], 0
+    for t in tt:
+        t_ms = int(pd.Timestamp(t["zaman"]).timestamp() * 1000)
+        fr = funding_at(hist.get(t["sembol"]) or [], t_ms)
+        if fr is None:
+            unknown += 1
+            continue
+        (crowd if pump.crowded(t["yon"], fr) else rest).append(t["r"])
+    lim = pump.FUNDING_MAX
+    lines = [f"   💸 Fonlama testi (pump/dump, kalabalık taraf = fonlama %{lim:g}+ aynı yönde):",
+             f"     kalabalık tarafa girilen: {stats.describe(stats.summarize(crowd))}",
+             f"     diğerleri: {stats.describe(stats.summarize(rest))}"
+             + (f" · {unknown} işlemde vadeli yok" if unknown else "")]
+    old = kb.setting(FUNDING_KEY) or "acik"
+    if stats.worse_than(crowd, rest, 10):
+        new, why = "acik", "→ kalabalık tarafa girmek gerçekten zarar ettiriyor: filtre doğru"
+    elif stats.better_than(crowd, rest, 10):
+        new, why = "kapali", "→ kalabalık tarafa girmek daha iyi çıktı: filtreyi kapattım"
+    else:
+        new, why = old, "→ fark henüz belli değil (filtre " + ("açık, temkinli" if old == "acik" else "kapalı") + ")"
+    lines.append("     " + why)
+    if new != old:
+        kb.set_setting(FUNDING_KEY, new)
+        changes.append("💸 Fonlama filtresi " + ("açıldı" if new == "acik" else "kapandı") + ": " + why[2:])
+    return lines
+
+
 def learn_events(kb: KnowledgeBase, data: dict, changes: list[str], fair: dict | None = None) -> list[str]:
     """Hareketli coinlerde (30 gün) pump/dump, geri çekilme ve dipten alım: daha çok örnek = daha sağlam karar.
     Kısa vade denemesindeki aynı stratejilerin sonuçlarıyla birleştirilir."""
@@ -538,6 +597,10 @@ def learn_events(kb: KnowledgeBase, data: dict, changes: list[str], fair: dict |
     fair_trades = run(fair, rule_params.load(kb, "kisa"), "olay") if fair else None
     rl, rv = robustness(trades, fair_trades, len(fair or {}))
     lines += rl
+    try:
+        lines += funding_test(kb, trades + (fair_trades or []), changes, None if fair is not None else {})
+    except Exception as exc:
+        log.warning("fonlama testi yapılamadı: %s", exc)
     for tur, lab in rv.items():
         prev = kb.setting(f"gecmis_saglam_{tur}")
         kb.set_setting(f"gecmis_saglam_{tur}", lab)
@@ -598,7 +661,7 @@ def simulate_news(sym: str, d: dict, events: list[dict], params: dict) -> list[d
         if k0 < WARMUP or k0 >= len(df) - 2 or k0 <= busy_until:
             continue
         ref = float(closes[k0 - 1])
-        jobs = [("haber", e["yon"], k0 + 24)]
+        jobs = [(e.get("tur", "haber"), e["yon"], k0 + 24)]
         if e["kotu"]:
             jobs.append(("dip", "long", k0 + 72))
         for tur, yon, until in jobs:
@@ -607,11 +670,11 @@ def simulate_news(sym: str, d: dict, events: list[dict], params: dict) -> list[d
                 if _bad(row.ust_e50, row.bbp, row.rsi_prev, row.h_prev):
                     continue
                 cand = _cand(row, k, lv, yon)
-                if tur == "haber":
+                if tur != "dip":  # haber / listeleme: fiyat da o yöne dönmüş olmalı
                     c7 = cand["ana"]["degisim_%"]["7"]
                     if (yon == "short" and c7 >= 0) or (yon == "long" and c7 <= 0):
                         continue
-                    plan = pump.plan_from({"sembol": sym, "tur": "haber", "fiyat": float(row.fiyat)}, cand, True,
+                    plan = pump.plan_from({"sembol": sym, "tur": tur, "fiyat": float(row.fiyat)}, cand, True,
                                           None, params)
                 else:
                     drop = watch.DIP_MIN_DROP.get(sym, watch.DIP_DEFAULT)
@@ -673,10 +736,58 @@ def learn_news(kb: KnowledgeBase, changes: list[str], bases: set[str] | None = N
             "(dipten alım kararına eklendi)"]
 
 
+LISTING_DAYS = 60
+LISTING_MAX_COINS = 25
+
+
+def learn_listings(kb: KnowledgeBase, changes: list[str], items: list[dict] | None = None) -> list[str]:
+    """Geçmiş Binance listeleme duyuruları: duyurudan sonra 2 saat içinde fiyat yükselip grafik teyit
+    etseydi LONG ne kazandırırdı? (Coin duyurudan önce Binance'te işlem görmüyorsa denenemez.)"""
+    from . import listing
+
+    now = pd.Timestamp.now(tz="UTC")
+    items = listing.history(pages=4, size=50) if items is None else items
+    events, by_sym = [], {}
+    for it in items:
+        ts = pd.Timestamp(it["zaman_ms"], unit="ms", tz="UTC")
+        if ts < now - pd.Timedelta(days=LISTING_DAYS) or ts > now - pd.Timedelta(hours=6):
+            continue
+        for c in it["coinler"][:3]:
+            e = {"sembol": f"{c}/USDT", "zaman": ts, "yon": "long", "kotu": False, "tur": "listeleme",
+                 "baslik": it["baslik"]}
+            events.append(e)
+            by_sym.setdefault(e["sembol"], []).append(e)
+    if not events:
+        return ["📢 Geçmiş listeleme duyuruları: alınamadı ya da son 60 günde yok."]
+    params = rule_params.load(kb, "kisa")
+    trades, tried = [], 0
+    for sym in list(by_sym)[:LISTING_MAX_COINS]:
+        start = min(e["zaman"] for e in by_sym[sym])
+        bars = int((now - start) / pd.Timedelta(minutes=5)) + WARMUP + 10
+        try:
+            df = fetch(sym, "5m", bars)
+            if len(df) < WARMUP + 50 or df.index[0] > start - pd.Timedelta(minutes=5 * WARMUP):
+                continue  # duyurudan önce Binance'te işlem görmüyordu
+            dfu = fetch(sym, "1h", bars // 12 + WARMUP)
+            if len(dfu) < 60:
+                continue
+            tried += 1
+            d = {"df": df, "ind": indicators(df, dfu, "1h"), "lv": _levels(df)}
+            trades += simulate_news(sym, d, sorted(by_sym[sym], key=lambda e: e["zaman"]), params)
+        except Exception as exc:
+            log.debug("listeleme denemesi verisi yok %s: %s", sym, exc)
+    kb.replace_backtest(trades, "listeleme")
+    sv, ss = _set_verdict(kb, "listeleme", [t["r"] for t in trades], changes)
+    return [f"📢 Geçmiş Binance listeleme duyuruları ({len(events)} duyuru, {tried} coin önceden Binance'teydi, "
+            f"son {LISTING_DAYS} gün):",
+            f"   • duyuru + grafik teyidiyle long: {stats.describe(ss)} {VERDICT_MARK[sv]}"]
+
+
 STRATEGIES = {"kisa": ("anlik", "pump", "dump", "cekilme", "dip"), "orta": ("orta",), "uzun": ("uzun",)}
 STRATEGY_NAME = {"anlik": "anlık kural", "pump": "pump'ta long", "dump": "dump'ta short",
                  "cekilme": "geri çekilmede giriş", "dip": "sert düşüş sonrası dipten alım",
-                 "haber": "haber + grafik teyidi", "orta": "orta vade", "uzun": "uzun vade"}
+                 "haber": "haber + grafik teyidi", "orta": "orta vade", "uzun": "uzun vade",
+                 "listeleme": "listeleme duyurusu"}
 
 
 def strategy_ok(kb: KnowledgeBase, tur: str) -> bool:
@@ -690,7 +801,7 @@ def mode_ok(kb: KnowledgeBase, mode: str) -> bool:
 
 
 def learn(kb: KnowledgeBase, data: dict | None = None, force: bool = False,
-          modes: tuple[str, ...] = ("kisa", "orta", "uzun", "haber", "olay")) -> tuple[str, list[str]] | None:
+          modes: tuple[str, ...] = ("kisa", "orta", "uzun", "haber", "listeleme", "olay")) -> tuple[str, list[str]] | None:
     """Geçmiş veride dene ve öğren (günde bir, ücretsiz). (tam özet, önemli değişiklikler) döner.
     Değişiklik listesi boşsa kullanıcıya bir şey söylenmez (sessiz öğrenme); özet /gecmis ile görülür.
     data verilirse yalnız ilk vade için kullanılır (testler için)."""
@@ -711,6 +822,8 @@ def learn(kb: KnowledgeBase, data: dict | None = None, force: bool = False,
     def one(k: int, mode: str) -> list[str]:
         if mode == "haber":
             return learn_news(kb, changes)
+        if mode == "listeleme":
+            return learn_listings(kb, changes)
         d = data if (data is not None and k == 0) else None
         if mode == "olay":
             d = d or prepare(scanner.volatile_universe(EVENT_SYMBOLS, exclude=set(core())), "olay")

@@ -287,3 +287,88 @@ def test_robustness_check_detects_inflated_edge():
     recent = [tr(i, 0.05 * (-1) ** i if i < 20 else 0.9, 5.0) for i in range(30)]  # son 10 işlem = son 5 gün
     _, out = backtest.robustness(recent, None)
     assert out["pump"] == "son_gunler"
+
+
+def test_fast_pump_detection_one_minute():
+    from analist import pump
+    pump._history.clear(); pump._alerted.clear()
+    t0 = 1_000_000.0
+    pump.detect({"Q/USDT": (1.0, 9e6)}, now=t0)
+    pump.detect({"Q/USDT": (1.0, 9e6)}, now=t0 + 20)
+    hits = pump.detect({"Q/USDT": (1.03, 9e6)}, now=t0 + 80)   # 1 dakikada %3
+    assert hits and hits[0]["tur"] == "pump" and hits[0]["degisim_1dk"] >= 2.5
+    assert hits[0]["degisim_5dk"] is None and pump.move_of(hits[0]) == hits[0]["degisim_1dk"]
+
+
+def test_funding_filter_blocks_crowded_side():
+    from analist import pump
+    assert pump.crowded("long", 0.08) and not pump.crowded("short", 0.08) and pump.crowded("short", -0.06)
+    block, _ = pump.funding_note("long", 0.08)
+    assert block and "kalabalık" in block
+    block, note = pump.funding_note("short", 0.04)
+    assert block is None and "karşı taraf" in note
+    assert pump.funding_note("long", None) == (None, "")
+
+
+def test_funding_backtest_judges_filter(tmp_path):
+    kb = KnowledgeBase(tmp_path / "f.db")
+    base = pd.Timestamp("2026-11-01", tz="UTC")
+    trades, hist = [], {"A/USDT": [], "B/USDT": []}
+    for i in range(40):
+        t = base + pd.Timedelta(hours=8 * i)
+        hist["A/USDT"].append((int(t.timestamp() * 1000), 0.10))   # A: hep kalabalık long
+        hist["B/USDT"].append((int(t.timestamp() * 1000), 0.01))   # B: dengeli
+        z = (t + pd.Timedelta(hours=1)).isoformat(timespec="minutes")
+        trades.append({"sembol": "A/USDT", "yon": "long", "zaman": z, "kurulum": "kural|pump|long|x|y",
+                       "r": -1.0 if i % 4 else 0.8})
+        trades.append({"sembol": "B/USDT", "yon": "long", "zaman": z, "kurulum": "kural|pump|long|x|y",
+                       "r": 0.9 if i % 4 else -1.0})
+    changes = []
+    lines = backtest.funding_test(kb, trades, changes, hist)
+    assert "Fonlama testi" in lines[0] and "filtre doğru" in lines[-1] and backtest.funding_ok(kb)
+    # tersi: kalabalık taraf daha iyiyse filtre kapanır ve kullanıcıya söylenir
+    for t in trades:
+        t["r"] = -t["r"]
+    lines = backtest.funding_test(kb, trades, changes, hist)
+    assert not backtest.funding_ok(kb) and any("Fonlama filtresi kapandı" in c for c in changes)
+
+
+def test_listing_announcements(tmp_path):
+    from analist import listing
+    kb = KnowledgeBase(tmp_path / "l.db")
+    assert listing.parse("Binance Will List Zora (ZORA) with Seed Tag Applied") == ("spot", ["ZORA"])
+    assert listing.parse("Binance Futures Will Launch USDⓈ-Margined 1000PEPEUSDT Perpetual Contract")[0] == "vadeli"
+    assert listing.parse("Binance Will Delist ABC (ABC)") == (None, [])
+    old = [{"kod": "1", "baslik": "Binance Will List Old (OLD)", "zaman_ms": 1}]
+    assert listing.new_announcements(kb, old) == []          # ilk çalışma: eskiler sessizce görüldü sayılır
+    new = old + [{"kod": "2", "baslik": "Binance Will List Neo (NEO2)", "zaman_ms": 2},
+                 {"kod": "3", "baslik": "Notice on fees", "zaman_ms": 3}]
+    fresh = listing.new_announcements(kb, new)
+    assert [f["coinler"] for f in fresh] == [["NEO2"]]
+    assert listing.new_announcements(kb, new) == []          # aynı duyuru iki kez bildirilmez
+    assert watch.add_listing(kb, "SOL/USDT", "Binance Futures Will Launch SOLUSDT")
+    assert not watch.add_listing(kb, "SOL/USDT", "tekrar")
+
+
+def test_listing_backtest(tmp_path, monkeypatch):
+    kb = KnowledgeBase(tmp_path / "lb.db")
+    n = 3000
+    idx = pd.date_range(end=pd.Timestamp.now(tz="UTC").floor("5min") - pd.Timedelta(hours=8), periods=n,
+                        freq="5min", tz="UTC")
+    rng = np.random.default_rng(5)
+    rets = rng.normal(0, 0.003, n)
+    k = n - 200
+    rets[k:k + 30] += 0.004                      # duyurudan sonra yükseliş
+    close = 100 * np.exp(np.cumsum(rets))
+    openp = np.r_[close[0], close[:-1]]
+    df5 = pd.DataFrame({"open": openp, "high": np.maximum(openp, close) * 1.001,
+                        "low": np.minimum(openp, close) * 0.999, "close": close,
+                        "volume": rng.uniform(100, 300, n)}, index=idx)
+    df1h = df5.resample("1h").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    monkeypatch.setattr(backtest, "fetch", lambda sym, tf, bars: df5 if tf == "5m" else df1h)
+    items = [{"kod": "9", "baslik": "Binance Futures Will Launch ABCUSDT", "tur": "vadeli", "coinler": ["ABC"],
+              "zaman_ms": int(idx[k].timestamp() * 1000)}]
+    lines = backtest.learn_listings(kb, [], items)
+    assert "listeleme duyuruları" in lines[0] and "1 coin önceden Binance'teydi" in lines[0]
+    rows = kb.backtest_rows("listeleme")
+    assert all(r["kurulum"].startswith("kural|listeleme|long") for r in rows)

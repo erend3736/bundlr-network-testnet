@@ -58,6 +58,17 @@ def add_news(kb: KnowledgeBase, symbol: str, yon: str, title: str) -> bool:
     return True
 
 
+LISTING_HOURS = 2
+
+
+def add_listing(kb: KnowledgeBase, symbol: str, title: str) -> bool:
+    """Binance listeleme duyurusu: 2 saat izle, fiyat yükselir ve grafik teyit ederse LONG."""
+    if any(w["sembol"] == symbol and w["tur"] == "listeleme" for w in kb.open_watches()):
+        return False
+    kb.add_watch(sembol=symbol, yon="long", tur="listeleme", neden=title[:200], bitis=_iso(LISTING_HOURS))
+    return True
+
+
 def add_dip(kb: KnowledgeBase, symbol: str, price: float | None, title: str) -> bool:
     """Kötü haber sonrası dipten alım takibi. ust = haber anındaki fiyat (düşüşü ölçmek için)."""
     if not price or any(w["sembol"] == symbol and w["tur"] == "dip" for w in kb.open_watches()):
@@ -102,7 +113,10 @@ def _plan(kb: KnowledgeBase, w: dict, require_move: bool) -> tuple[dict | None, 
     from .backtest import STRATEGY_NAME, strategy_ok
     if not strategy_ok(kb, w["tur"]):
         return None, f"geçmiş veride {STRATEGY_NAME.get(w['tur'], w['tur'])} zarar ettirdi"
-    hit = {"sembol": w["sembol"], "tur": w["tur"], "fiyat": c["ana"]["fiyat"]}
+    from .backtest import funding_ok
+    hit = {"sembol": w["sembol"], "tur": w["tur"], "fiyat": c["ana"]["fiyat"],
+           "fonlama": market_data.funding_pct(w["sembol"]),
+           "fonlama_max": pump.FUNDING_MAX if funding_ok(kb) else 999}
     stats = kb.setup_stats(pump.setup_key(hit, c))
     why: list[str] = []
     plan = pump.plan_from(hit, c, bool(market_data.futures_symbol(w["sembol"])), stats, rule_params.load(kb), why,
@@ -110,7 +124,8 @@ def _plan(kb: KnowledgeBase, w: dict, require_move: bool) -> tuple[dict | None, 
     if not plan:
         return None, why[0] if why else "kurallarıma uymadı"
     label = {"cekilme": "geri çekilme sonrası teyit",
-             "dip": f"kötü haber sonrası aşırı düşüşten dönüş ({w['neden'][:80]})"}.get(
+             "dip": f"kötü haber sonrası aşırı düşüşten dönüş ({w['neden'][:80]})",
+             "listeleme": f"Binance listeleme duyurusu + teknik teyit ({w['neden'][:80]})"}.get(
         w["tur"], f"haber + teknik teyit ({w['neden'][:80]})")
     plan["gerekce"] = f"{label}. " + plan["gerekce"]
     plan["bitis"] = _iso(plan.pop("_sure_saat"))
@@ -155,7 +170,7 @@ def check(kb: KnowledgeBase, prices: dict[str, float]) -> list[dict]:
             sig, reason = _plan(kb, w, require_move=True)
             if sig:
                 kb.update_watch(w["id"], durum="tetiklendi")
-                out.append({"tur": "haber", "w": w, "sig": sig, "neden": "", "fiyat": price})
+                out.append({"tur": w["tur"], "w": w, "sig": sig, "neden": "", "fiyat": price})
     return out
 
 

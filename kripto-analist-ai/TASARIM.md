@@ -62,3 +62,17 @@ Olay denemesinde pump/dump sonucu "şişmiş mi" diye üç şekilde zorlanır (�
 Etiketler (yalnız artı görünen strateji): evet (hepsi ✅) · muhtemelen (ters kanıt yok, bazı testlerde veri az)
 · son_gunler (son 3 gün çıkınca ortalama yarıdan fazla düşüyor) · hayir (kötü dolumda kanıt kayboluyor ya da
 başka coinlerde yeterli veriyle eksi). Az veri ceza sayılmaz.
+
+## Hız, fonlama ve listeleme avı (ücretsiz)
+- **Hız:** pump avcısı 20 sn'de bir (tek istek) bakar; 5 dk %4 / 15 dk %7'ye ek olarak 1 dk %2,5 hareketi de
+  yakalar (ANALIST_PUMP_1DK). Erken yakalama = daha iyi dolum (sağlamlık testi kaymanın R'yi erittiğini gösterdi).
+  Not: geçmiş veri denemesi 5 dk mumla yapıldığı için 1 dk tetiği orada sınanamaz; canlı sonuçlardan öğrenilir.
+- **Fonlama:** pump/dump, geri çekilme, haber ve listeleme planlarında vadeli fonlama oranına bakılır
+  (5 dk önbellek). Plan yönündeki taraf aşırı kalabalıksa (|fonlama| ≥ %0,05 / 8 saat, ANALIST_FONLAMA_MAX)
+  plan verilmez; karşı taraf kalabalıksa gerekçeye "likidasyonlar hızlandırabilir" notu eklenir. Sinyale
+  `fonlama` kaydedilir. Geçmiş veride (olay denemesi) her pump/dump işlemi o andaki fonlamaya göre ayrılır:
+  kalabalık tarafa girmek anlamlı kötüyse filtre doğrulanır, anlamlı iyiyse filtre kapanır (fonlama_filtresi).
+- **Listeleme:** Binance duyuru sayfası (katalog 48) dakikada bir okunur (listing.py). Yeni "Will List" /
+  "Futures Will Launch" duyurusu hemen bildirilir. Coin spotta zaten varsa 2 saat izlenir (tur "listeleme"):
+  fiyat yükselir ve grafik teyit ederse LONG. Yoksa yalnız bilgi. Geçmiş 60 günün duyurularıyla aynı kural
+  denenir (learn_listings); zarar ettirdiği kanıtlanırsa durdurulur.
