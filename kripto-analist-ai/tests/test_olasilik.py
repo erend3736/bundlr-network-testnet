@@ -279,6 +279,11 @@ def test_robustness_check_detects_inflated_edge():
     solid = [tr(i, r + 0.02 * (i % 5), 5.0) for i, r in enumerate(rs)]          # stop %5: kayma az etkiler
     fragile = [tr(i, r + 0.02 * (i % 5), 0.4, "dump") for i, r in enumerate(rs)]  # stop %0.4: kayma -0.75R
     lines, out = backtest.robustness(solid + fragile, solid[:12], 20)
-    text = "\n".join(lines)
-    assert out["pump"] == "iyi" and out["dump"] != "iyi"
-    assert "Sağlam" in text and "Şişmiş olabilir" in text and "son 3 gün hariç" in text
+    assert out["pump"] == "evet" and out["dump"] == "hayir"
+    # başka coinlerde az veri: ceza değil, "büyük ihtimalle sağlam"
+    _, out = backtest.robustness(solid, solid[:3], 20)
+    assert out["pump"] == "muhtemelen"
+    # kazancın hepsi son günlerde: "son günlere bağlı"
+    recent = [tr(i, 0.05 * (-1) ** i if i < 20 else 0.9, 5.0) for i in range(30)]  # son 10 işlem = son 5 gün
+    _, out = backtest.robustness(recent, None)
+    assert out["pump"] == "son_gunler"

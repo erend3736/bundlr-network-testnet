@@ -469,9 +469,29 @@ def _slip(t: dict, pct: float) -> float:
     return round(t["r"] - pct / sp, 3) if sp > 0 else t["r"]
 
 
+ROBUST_LABEL = {
+    "evet": "✅ Sağlam: kötü dolumda, eski günlerde ve başka coinlerde de artıda kaldı",
+    "muhtemelen": "🟢 Büyük ihtimalle sağlam: zorlaştırınca da artıda, bazı testlerde veri az (kanıt eksik, ters kanıt yok)",
+    "son_gunler": "🟡 Son günlere bağlı, dikkat: son 3 gün çıkınca kazancın çoğu kayboluyor (son piyasa hareketine dayanıyor)",
+    "hayir": "⚠️ Şişmiş olabilir: zorlaştırınca kanıtı kayboluyor, canlı sonuçlara güvenmeden risk alma",
+}
+
+
+def _robust_label(raw: dict, slip: str, old: tuple[str, dict], other: tuple[str, dict] | None) -> str:
+    """Az veri 'kanıt yok' demektir, 'ters kanıt' değil: yalnız gerçekten kötüleşen testler cezalandırılır."""
+    ov, os_ = old
+    if slip != "iyi" or (other and (other[0] == "kotu" or (other[1]["n"] >= 10 and other[1]["ort"] <= 0))):
+        return "hayir"
+    if ov == "kotu" or (os_["n"] and os_["ort"] < raw["ort"] / 2) or (os_["n"] == 0):
+        return "son_gunler"
+    if ov == "iyi" and (other is None or other[0] == "iyi"):
+        return "evet"
+    return "muhtemelen"
+
+
 def robustness(trades: list[dict], fair: list[dict] | None, nfair: int = 0) -> tuple[list[str], dict]:
     """Pump/dump sonucu şişmiş mi? 1) daha kötü dolum (ek kayma) 2) bugünkü oynaklık etkisi olmayan
-    eski günler 3) oynaklığa göre değil hacme göre seçilmiş başka coinler. (satırlar, {tur: kayma sonrası karar})"""
+    eski günler 3) oynaklığa göre değil hacme göre seçilmiş başka coinler. (satırlar, {tur: etiket})"""
     lines, out = ["   🔬 Sağlamlık testi (pump/dump şişmiş mi?):"], {}
     last = max((t["zaman"] for t in trades), default="")
     cut = (pd.Timestamp(last) - pd.Timedelta(days=RECENT_DAYS)).isoformat(timespec="minutes") if last else ""
@@ -481,29 +501,23 @@ def robustness(trades: list[dict], fair: list[dict] | None, nfair: int = 0) -> t
         if len(tt) < 5:
             lines.append(f"     {name}: işlem az, test yapılamadı")
             continue
-        out[tur + "_ham"] = stats.verdict([t["r"] for t in tt], 10)[0]
+        rv, rs_ = stats.verdict([t["r"] for t in tt], 10)
+        slip = "az_veri"
         for pct in SLIPS:
             v, ss = stats.verdict([_slip(t, pct) for t in tt], 10)
             lines.append(f"     {name}, %{pct} daha kötü dolumla: {stats.describe(ss)} {VERDICT_MARK[v].split()[0]}")
             if pct == SLIPS[0]:
-                out[tur] = v
-        old = [t["r"] for t in tt if t["zaman"] < cut]
-        v, ss = stats.verdict(old, 10)
-        lines.append(f"     {name}, son {RECENT_DAYS} gün hariç: {stats.describe(ss)} {VERDICT_MARK[v].split()[0]}")
+                slip = v
+        old = stats.verdict([t["r"] for t in tt if t["zaman"] < cut], 10)
+        lines.append(f"     {name}, son {RECENT_DAYS} gün hariç: {stats.describe(old[1])} {VERDICT_MARK[old[0]].split()[0]}")
+        other = None
         if fair is not None:
-            ff = [_slip(t, SLIPS[0]) for t in fair if t["kurulum"].split("|")[1] == tur]
-            v, ss = stats.verdict(ff, 10)
+            other = stats.verdict([_slip(t, SLIPS[0]) for t in fair if t["kurulum"].split("|")[1] == tur], 10)
             lines.append(f"     {name}, hacme göre seçilmiş başka {nfair} coinde (+%{SLIPS[0]} kayma): "
-                         f"{stats.describe(ss)} {VERDICT_MARK[v].split()[0]}")
-            out[tur + "_baska"] = v
-    good = [t for t in ("pump", "dump") if out.get(t) == "iyi" and out.get(t + "_baska", "iyi") == "iyi"]
-    weak = [t for t in ("pump", "dump") if out.get(t + "_ham") == "iyi" and t not in good]
-    if good:
-        lines.append("     ✅ Sağlam: " + ", ".join(STRATEGY_NAME[t] for t in good)
-                     + " kötü dolumda ve başka coinlerde de artıda kaldı")
-    if weak:
-        lines.append("     ⚠️ Şişmiş olabilir: " + ", ".join(STRATEGY_NAME[t] for t in weak)
-                     + " zorlaştırınca kanıtı kayboluyor, canlı sonuçlara güvenmeden büyük risk alma")
+                         f"{stats.describe(other[1])} {VERDICT_MARK[other[0]].split()[0]}")
+        if rv == "iyi":  # yalnız artı görünen strateji etiketlenir
+            out[tur] = _robust_label(rs_, slip, old, other)
+            lines.append(f"     → {name}: {ROBUST_LABEL[out[tur]]}")
     return lines, out
 
 
@@ -524,15 +538,11 @@ def learn_events(kb: KnowledgeBase, data: dict, changes: list[str], fair: dict |
     fair_trades = run(fair, rule_params.load(kb, "kisa"), "olay") if fair else None
     rl, rv = robustness(trades, fair_trades, len(fair or {}))
     lines += rl
-    for tur in ("pump", "dump"):
-        if tur not in rv:
-            continue
-        robust = rv[tur] == "iyi" and rv.get(tur + "_baska", "iyi") == "iyi"
-        old = kb.setting(f"gecmis_saglam_{tur}")
-        kb.set_setting(f"gecmis_saglam_{tur}", "evet" if robust else "hayir")
-        if old and old != ("evet" if robust else "hayir"):
-            changes.append(f"🔬 {STRATEGY_NAME[tur]}: " + ("zorlaştırılmış testte de sağlam çıktı" if robust
-                           else "zorlaştırılmış testte kanıtı kayboldu, temkinli ol"))
+    for tur, lab in rv.items():
+        prev = kb.setting(f"gecmis_saglam_{tur}")
+        kb.set_setting(f"gecmis_saglam_{tur}", lab)
+        if prev and prev != lab:
+            changes.append(f"🔬 {STRATEGY_NAME[tur]}: {ROBUST_LABEL[lab]}")
     return lines
 
 

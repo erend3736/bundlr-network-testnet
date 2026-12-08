@@ -59,3 +59,6 @@ Olay denemesinde pump/dump sonucu "şişmiş mi" diye üç şekilde zorlanır (�
 3. Başka coinler: oynaklığa göre değil hacme göre seçilmiş 20 coin (seçim etkisi yok), +%0.3 kayma ile.
 %0.3 kaymada ve başka coinlerde de "iyi" kalırsa "sağlam", artı görünüp zorlaştırınca kanıtı kaybolursa
 "şişmiş olabilir" denir. Durum değişince (gecmis_saglam_<tur>) kullanıcıya tek satır bildirilir.
+Etiketler (yalnız artı görünen strateji): evet (hepsi ✅) · muhtemelen (ters kanıt yok, bazı testlerde veri az)
+· son_gunler (son 3 gün çıkınca ortalama yarıdan fazla düşüyor) · hayir (kötü dolumda kanıt kayboluyor ya da
+başka coinlerde yeterli veriyle eksi). Az veri ceza sayılmaz.
