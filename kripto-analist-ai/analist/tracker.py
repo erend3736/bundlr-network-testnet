@@ -211,8 +211,31 @@ def message(kind: str, s: dict, upd: dict) -> tuple[str, list[tuple[str, str]] |
 _last_check: dict[int, datetime] = {}
 
 
+def check_shadows(kb: KnowledgeBase, ex=None) -> int:
+    """B cüzdanının ikiz pozisyonlarını (sabit %1/%3) sessizce ilerlet. Kapananların sayısını döner."""
+    sh = kb.open_shadows()
+    if not sh:
+        return 0
+    ex = ex or market_data._exchange(market_data.config.EXCHANGE)
+    tickers = ex.fetch_tickers(sorted({s["sembol"] for s in sh}))
+    now, closed = datetime.now(timezone.utc), 0
+    for s in sh:
+        last = (tickers.get(s["sembol"]) or {}).get("last")
+        if last is None:
+            continue
+        for _, upd in step(s, float(last), float(last), float(last), now):
+            kb.update_shadow(s["id"], **upd)
+            s = s | upd
+        closed += s["durum"] == "kapandi"
+    return closed
+
+
 def check(kb: KnowledgeBase) -> list[dict]:
     """Tüm açık sinyalleri bir kez kontrol eder. Gönderilecek mesajlar: [{"text", "buttons"}]."""
+    try:
+        check_shadows(kb)
+    except Exception:
+        pass  # ikizler asıl takibi asla bozmasın
     sigs = kb.open_signals()
     if not sigs:
         return []

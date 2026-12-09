@@ -437,29 +437,34 @@ def test_shadow_fixed_stop_for_pump_signals(tmp_path):
     assert any("pump'ta long'da sabit" in c and "daha iyi" in c for c in changes)
 
 
-def test_experiment_wallet_pump_dump_fixed(tmp_path):
-    """Deneme cüzdanı: yalnız pump/dump sinyalleri, gölge sabit %1/%3 sonucu ile 100$'dan; yanında aynı işlemler
-    şimdiki ayarla. Diğer kurulumlar ve gölgesi olmayan sinyaller sayılmaz."""
-    import json
-    from analist import portfolio
-    kb = KnowledgeBase(tmp_path / "ex.db")
-    t0 = pd.Timestamp("2026-12-01T10:00:00Z")
+def test_ab_wallets_live_shadow_positions(tmp_path):
+    """Her yeni sinyalin sabit %1 stop / %3 hedefli ikizi açılır, sessizce takip edilir; /sanal iki ayrı 100$
+    cüzdanı (aynı sinyaller, %50 teminat) yan yana gösterir."""
+    from analist import portfolio, tracker
+    kb = KnowledgeBase(tmp_path / "ab.db")
+    t0 = datetime.now(timezone.utc)
+    sid = kb.add_signal(sembol="X/USDT", yon="long", mod="kural", zaman_dilimi="5m", olusturma_fiyati=100.0,
+                        giris_alt=99.9, giris_ust=100.1, stop=97.0, hedef1=103.6, hedef2=106.0, guven=0.5,
+                        gerekce="t", bitis=(t0 + timedelta(hours=3)).isoformat(), olusturma=t0.isoformat(),
+                        kurulum="kural|pump|long|a|b")
+    sh = kb.open_shadows()
+    assert len(sh) == 1 and sh[0]["ana_id"] == sid
+    assert abs(sh[0]["stop"] - 99.0) < 1e-9 and sh[0]["hedef1"] == sh[0]["hedef2"] and abs(sh[0]["hedef2"] - 103.0) < 1e-9
 
-    def add(kur, res, i):
-        k = kb.add_signal(sembol="X/USDT", yon="long", mod="kural", zaman_dilimi="5m", olusturma_fiyati=100.0,
-                          giris_alt=99.9, giris_ust=100.1, stop=97.0, hedef1=103.6, hedef2=106.0, guven=0.5,
-                          gerekce="t", bitis=t0.isoformat(), olusturma=t0.isoformat(), kurulum=kur)
-        kb.update_signal(k, durum="kapandi", r_katsayi=res.get("gercek", 0), cikis_zamani=f"2026-12-0{i}T10:00:00",
-                         geriye_bakis=json.dumps(res))
-    add("kural|pump|long|a|b", {"gercek": 1.0, "sabit_1_3": 1.9}, 1)     # sabitle +2.9R
-    add("kural|dump|short|a|b", {"gercek": -1.1, "sabit_1_3": 0.0}, 2)   # ikisinde de stop
-    add("kural|anlik|long|a|b", {"gercek": 2.0, "sabit_1_3": 0.9}, 3)    # pump/dump değil: sayılmaz
-    add("kural|pump|long|a|b", {"gercek": 0.5}, 4)                        # gölgesi yok: sayılmaz
-    fixed, same = portfolio.experiment(kb, 100.0)
-    assert fixed["islem"] == same["islem"] == 2
-    # %50 teminat, 1x: sabitte +2.9R × %1 stop = +%1.45, sonra -1.1R × %1 = -%0.55
-    assert abs(fixed["kasa"] - 100 * (1 + 0.5 * 0.029) * (1 - 0.5 * 0.011)) < 0.02
-    assert fixed["islemler"][0]["teminat"] == 50.0
-    # şimdiki ayar: stop %3 (100 → 97): +1R = +%1.5, -1.1R × %3 = -%1.65
-    assert abs(same["kasa"] - 100 * (1 + 0.5 * 0.03) * (1 - 0.5 * 0.033)) < 0.02
-    assert fixed["kasa"] > same["kasa"]
+    class Ex:
+        price = 100.0
+        def fetch_tickers(self, syms):
+            return {s: {"last": self.price} for s in syms}
+    ex = Ex()
+    assert tracker.check_shadows(kb, ex) == 0          # giriş bölgesinde: ikiz aktif
+    ex.price = 103.2
+    assert tracker.check_shadows(kb, ex) == 1          # %3 hedef: tamamı kapandı
+    g = kb.db.execute("SELECT * FROM golge").fetchone()
+    assert g["durum"] == "kapandi" and abs(g["r_katsayi"] - 3.0) < 0.01
+    # asıl sinyal (A) botun hedefiyle +1R kapanmış olsun
+    kb.update_signal(sid, durum="kapandi", giris_fiyati=100.0, r_katsayi=1.0, cikis_zamani=t0.isoformat())
+    r = portfolio.ab(kb)
+    assert r["a"]["islem"] == r["b"]["islem"] == 1 and r["a_pd"]["islem"] == 1
+    assert abs(r["b"]["kasa"] - (100 + 50 * 0.03 - 50 * 0.001)) < 0.02       # 50$ × %3 − komisyon
+    assert abs(r["a"]["kasa"] - (100 + 50 * 0.03 - 50 * 0.001)) < 0.02       # 50$ × (1R × %3 stop)
+    assert r["b"]["islemler"][0]["teminat"] == 50.0

@@ -115,46 +115,27 @@ def open_line(kb, s: dict, price: float | None) -> str:
     return f"#{s['id']} {s['sembol']}: " + (" · ".join(parts) if parts else "henüz girişte")
 
 
-# ---------------- deneme cüzdanı: yalnız pump & dump, sabit %1 stop / %3 hedef ----------------
-# Gölge deneme (replay.py) her kapanan gerçek pump/dump sinyalini bir de sabit %1/%3 ile oynatır.
-# Bu cüzdan o sonuçlarla 100$'dan başlar. Her işleme kasanın %50'si teminat olarak girer, yarısı kenarda kalır
-# (kitaplardaki kural: tek işlemde kasanın küçük bir kısmı riske girmeli; %1 stopta bu, 1x'te %0,5, 2x'te %1).
-# Adil olsun diye karşılaştırma cüzdanı AYNI pump/dump sinyallerini şimdiki stop/hedefle, aynı teminat ve
-# kaldıraçla oynatır: fark yalnız çıkış kuralından gelir.
+# ---------------- A/B cüzdanları: aynı sinyaller, iki farklı çıkış kuralı ----------------
+# A: botun kendi stop/hedefi · B: aynı giriş, sabit %1 stop / %3 hedef (KnowledgeBase._add_shadow, canlı ve sessiz).
+# İkisi de 100$'dan başlar; her işleme kasanın %50'si sinyalin kaldıracıyla teminat olarak girer, yarısı kenarda
+# kalır. Fark yalnız çıkış kuralından gelir. Yalnız ikizi olan (bu özellikten sonra açılan) sinyaller sayılır.
 import os
 
-EXPERIMENT_MARGIN_PCT = float(os.getenv("ANALIST_DENEME_TEMINAT", "50"))
+AB_MARGIN_PCT = float(os.getenv("ANALIST_DENEME_TEMINAT", "50"))
+AB_START = 100.0
 
 
-def _replayed_pumpdump(kb) -> list[dict]:
-    import json
-
-    rows = kb.db.execute(
-        "SELECT * FROM sinyaller WHERE durum='kapandi' "
-        "AND geriye_bakis LIKE '%sabit_1_3%' AND (kurulum LIKE 'kural|pump|%' OR kurulum LIKE 'kural|dump|%')")
-    out = []
-    for r in rows:
-        try:
-            res = json.loads(r["geriye_bakis"])
-            out.append({"id": r["id"], "sembol": r["sembol"], "yon": r["yon"], "cikis_zamani": r["cikis_zamani"],
-                        "kaldirac": float(r["kaldirac"] or 1), "stop_pct": stop_pct(dict(r)),
-                        "gercek": float(res["gercek"]), "sabit": float(res["gercek"]) + float(res["sabit_1_3"])})
-        except (KeyError, TypeError, ValueError):
-            continue
-    return out
-
-
-def simulate_r(items: list[dict], key: str, start: float = 100.0, fixed_stop: float | None = None) -> dict:
-    """R sonuçlarından kasa: her işleme kasanın EXPERIMENT_MARGIN_PCT %'i teminat, sinyalin kaldıracıyla girer.
-    Kâr/zarar = teminat × kaldıraç × R × stop % (komisyon R'nin içinde)."""
+def simulate_margin(rows: list[dict], start: float = AB_START) -> dict:
+    """Kapanmış işlemler: teminat = kasanın AB_MARGIN_PCT %'i, kâr/zarar = teminat × kaldıraç × R × stop % − komisyon."""
     bal, trades = start, []
-    for it in sorted(items, key=lambda x: x.get("cikis_zamani") or ""):
-        sp = fixed_stop if fixed_stop else it["stop_pct"]
-        margin = bal * EXPERIMENT_MARGIN_PCT / 100
-        pnl = margin * it["kaldirac"] * it[key] * sp / 100
+    for s in sorted(rows, key=lambda r: r.get("cikis_zamani") or ""):
+        sp, lev = stop_pct(s), float(s.get("kaldirac") or 1)
+        margin = bal * AB_MARGIN_PCT / 100
+        size = margin * lev
+        pnl = size * (float(s.get("r_katsayi") or 0) * sp / 100) - size * FEE_ROUND_TRIP
         bal += pnl
-        trades.append({"id": it["id"], "sembol": it["sembol"], "yon": it["yon"], "kar": round(pnl, 2),
-                       "teminat": round(margin, 2), "kasa": round(bal, 2)})
+        trades.append({"id": s.get("ana_id") or s["id"], "sembol": s["sembol"], "yon": s.get("yon", "long"),
+                       "kar": round(pnl, 2), "teminat": round(margin, 2), "kasa": round(bal, 2)})
     wins = [t for t in trades if t["kar"] > 0]
     peak, max_dd = start, 0.0
     for t in trades:
@@ -169,9 +150,17 @@ def simulate_r(items: list[dict], key: str, start: float = 100.0, fixed_stop: fl
     }
 
 
-def experiment(kb, start: float = 100.0) -> tuple[dict, dict]:
-    """(deneme cüzdanı: pump/dump + sabit %1/%3, karşılaştırma: aynı işlemler şimdiki ayarla)"""
-    from .replay import FIXED_STOP
+def _pumpdump(r: dict) -> bool:
+    k = r.get("kurulum") or ""
+    return k.startswith("kural|pump|") or k.startswith("kural|dump|")
 
-    items = _replayed_pumpdump(kb)
-    return simulate_r(items, "sabit", start, FIXED_STOP), simulate_r(items, "gercek", start)
+
+def ab(kb) -> dict:
+    """{'a', 'b': bütün sinyaller; 'a_pd', 'b_pd': yalnız pump & dump; 'a_acik', 'b_acik': açık sayıları}"""
+    a, b = kb.ab_rows()
+    done = lambda rows: [r for r in rows if r["durum"] == "kapandi" and r.get("r_katsayi") is not None]  # noqa: E731
+    live = lambda rows: sum(r["durum"] in ("bekliyor", "aktif") for r in rows)  # noqa: E731
+    return {"a": simulate_margin(done(a)), "b": simulate_margin(done(b)),
+            "a_pd": simulate_margin([r for r in done(a) if _pumpdump(r)]),
+            "b_pd": simulate_margin([r for r in done(b) if _pumpdump(r)]),
+            "a_acik": live(a), "b_acik": live(b)}

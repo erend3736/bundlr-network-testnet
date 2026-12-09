@@ -914,15 +914,18 @@ async def sanal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = [f"💼 SANAL KASA (gerçek para yok · başlangıç {start:.0f}$)", ""]
     lines += block("👤 'Girdim' dediğin işlemler", mine)
     lines += [""] + block("🤖 Botun bütün sinyallerine girseydin (şimdiki sistem)", allb)
-    fixed, same = portfolio.experiment(kb, start)
-    lines += [""] + block("🧪 DENEME CÜZDANI: yalnız pump & dump, sabit %1 stop / %3 hedef", fixed)
-    lines += block("   ↔️ Aynı pump/dump işlemleri şimdiki stop/hedefle", same)
-    if fixed["islem"] and same["islem"]:
-        diff = fixed["kasa"] - same["kasa"]
-        lines.append(("   → Şu an sabit %1/%3 önde: " if diff > 0 else "   → Şu an şimdiki ayar önde: ")
-                     + f"{abs(diff):.2f}$ fark ({fixed['islem']} işlem; 15+ işlemden önce şans payı yüksek)")
-    lines.append(f"   (Her işleme kasanın %{portfolio.EXPERIMENT_MARGIN_PCT:g}'si sinyalin kaldıracıyla girer, kalanı kenarda "
-                 "durur. Gerçek sinyallerin yeniden oynanmasıyla hesaplanır, sinyal kapandıktan birkaç saat sonra eklenir.)")
+    r = portfolio.ab(kb)
+    lines += ["", f"🆚 İKİ AYRI CÜZDAN (ikisi de {portfolio.AB_START:.0f}$, aynı sinyaller, her işleme kasanın "
+                  f"%{portfolio.AB_MARGIN_PCT:g}'si):"]
+    lines += block("🅰️ Botun kendi stop/hedefiyle", r["a"]) + [f"   açık pozisyon: {r['a_acik']}"]
+    lines += block("🅱️ %1 stop / %3 hedefle", r["b"]) + [f"   açık pozisyon: {r['b_acik']}"]
+    if r["a"]["islem"] and r["b"]["islem"]:
+        diff = r["b"]["kasa"] - r["a"]["kasa"]
+        lines.append(("→ Şu an 🅱️ (%1/%3) önde: " if diff > 0 else "→ Şu an 🅰️ (botun hedefi) önde: ")
+                     + f"{abs(diff):.2f}$ fark (15+ işlemden önce şans payı yüksek)")
+    if r["a_pd"]["islem"] or r["b_pd"]["islem"]:
+        lines.append(f"   Yalnız pump & dump: 🅰️ {r['a_pd']['kasa']:.2f}$ ({r['a_pd']['islem']} işlem) · "
+                     f"🅱️ {r['b_pd']['kasa']:.2f}$ ({r['b_pd']['islem']} işlem)")
     if open_mine:
         lines.append("\n⏳ Açık pozisyonların (kapanınca kasaya eklenir):")
         for s in open_mine:

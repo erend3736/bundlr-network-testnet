@@ -87,7 +87,8 @@ Kaldırmak için: VARIANTS'tan ("sabit", ...) satırları ve fixed_test çağrı
 ile oynatır (sabit_1_3). Daha önce oynatılmış sinyaller de bir kez yeniden oynatılır. Özet hem bütün sinyaller
 hem yalnız pump'ta long sinyalleri için ayrı satır verir (gerçekte ort. R / sabitle ort. R). En az 15 sinyalde
 şans payı dışında fark çıkarsa bir kez bildirilir. Davranışı değiştirmez; karar kullanıcıyla birlikte verilir.
-**Deneme cüzdanı (/sanal):** yalnız pump & dump sinyalleri, gölge denemedeki sabit %1/%3 sonucuyla 100$'dan
-başlayan ayrı bir sanal kasa (portfolio.experiment). Yanında aynı pump/dump işlemleri şimdiki stop/hedefle
-hesaplanır; ikisinde de her işleme kasanın %50'si sinyalin kaldıracıyla teminat olarak girer, yarısı kenarda kalır (ANALIST_DENEME_TEMINAT), böylece fark yalnız çıkış kuralından gelir.
-Ana sanal kasa (🤖 bütün sinyaller) değişmedi.
+**A/B cüzdanları (/sanal, canlı):** her yeni sinyal kaydedilirken (add_signal) aynı giriş bölgesiyle bir ikiz
+açılır (tablo `golge`): stop girişten %1, tamamı %3'te kapanır. İkizler takipçide (tracker.check_shadows) sessizce
+ilerler, mesaj atmaz, istatistiklere/öğrenmeye karışmaz. /sanal'da iki ayrı 100$ cüzdan: 🅰️ botun kendi stop/hedefi,
+🅱️ %1/%3; ikisinde de her işleme kasanın %50'si sinyalin kaldıracıyla girer (ANALIST_DENEME_TEMINAT), yalnız
+ikizi olan sinyaller sayılır; ayrıca yalnız pump & dump satırı.

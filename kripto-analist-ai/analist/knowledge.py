@@ -106,6 +106,13 @@ CREATE TABLE IF NOT EXISTS izlemeler (       -- geri çekilme / haber sonrası t
     alt REAL, ust REAL, neden TEXT, olusturma TEXT NOT NULL, bitis TEXT NOT NULL,
     durum TEXT NOT NULL DEFAULT 'bekliyor'                         -- bekliyor | tetiklendi | vazgecildi | bitti
 );
+CREATE TABLE IF NOT EXISTS golge (          -- B cüzdanı: her sinyalin sabit %1 stop / %3 hedefli canlı ikizi
+    id INTEGER PRIMARY KEY, ana_id INTEGER NOT NULL, sembol TEXT NOT NULL, yon TEXT NOT NULL DEFAULT 'long',
+    kurulum TEXT, kaldirac REAL NOT NULL DEFAULT 1, olusturma TEXT NOT NULL, bitis TEXT NOT NULL,
+    giris_alt REAL, giris_ust REAL, stop REAL, stop_guncel REAL, hedef1 REAL, hedef2 REAL, iz_mesafe REAL,
+    tp1_vuruldu INTEGER NOT NULL DEFAULT 0, durum TEXT NOT NULL DEFAULT 'bekliyor',
+    giris_fiyati REAL, giris_zamani TEXT, cikis_fiyati REAL, cikis_zamani TEXT, sonuc TEXT, r_katsayi REAL
+);
 CREATE TABLE IF NOT EXISTS playbook (
     surum INTEGER PRIMARY KEY,
     icerik TEXT NOT NULL,
@@ -348,7 +355,45 @@ class KnowledgeBase:
              "fonlama": None, **s},
         )
         self.db.commit()
+        try:
+            self._add_shadow(cur.lastrowid)
+        except Exception:
+            pass  # ikiz açılamazsa asıl sinyal etkilenmesin
         return cur.lastrowid
+
+    # ---- B cüzdanı: sabit %1 stop / %3 hedefli ikiz pozisyonlar (sessiz, mesaj atmaz) ----
+    SHADOW_STOP_PCT, SHADOW_TARGET_PCT = 1.0, 3.0
+
+    def _add_shadow(self, sid: int) -> None:
+        s = self.signal(sid)
+        if not s or s.get("giris_alt") is None or s.get("giris_ust") is None:
+            return
+        mid = (s["giris_alt"] + s["giris_ust"]) / 2
+        sign = -1 if s.get("yon") == "short" else 1
+        stop = mid * (1 - sign * self.SHADOW_STOP_PCT / 100)
+        tgt = mid * (1 + sign * self.SHADOW_TARGET_PCT / 100)
+        self.db.execute(
+            "INSERT INTO golge(ana_id, sembol, yon, kurulum, kaldirac, olusturma, bitis, giris_alt, giris_ust, stop,"
+            " stop_guncel, hedef1, hedef2) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (sid, s["sembol"], s.get("yon") or "long", s.get("kurulum"), s.get("kaldirac") or 1, s["olusturma"],
+             s["bitis"], s["giris_alt"], s["giris_ust"], stop, stop, tgt, tgt))
+        self.db.commit()
+
+    def open_shadows(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM golge WHERE durum IN ('bekliyor','aktif') ORDER BY id")]
+
+    def update_shadow(self, gid: int, **fields) -> None:
+        cols = ", ".join(f"{k}=:{k}" for k in fields)
+        self.db.execute(f"UPDATE golge SET {cols} WHERE id=:id", {"id": gid, **fields})
+        self.db.commit()
+
+    def ab_rows(self) -> tuple[list[dict], list[dict]]:
+        """(A: ikizi olan asıl sinyaller, B: ikizler). Karşılaştırma yalnız ikizi olan sinyallerle yapılır."""
+        a = [dict(r) for r in self.db.execute(
+            "SELECT s.* FROM sinyaller s WHERE s.id IN (SELECT ana_id FROM golge) ORDER BY s.id")]
+        b = [dict(r) for r in self.db.execute("SELECT * FROM golge ORDER BY id")]
+        return a, b
 
     def signal(self, sid: int) -> dict | None:
         r = self.db.execute("SELECT * FROM sinyaller WHERE id=?", (sid,)).fetchone()
