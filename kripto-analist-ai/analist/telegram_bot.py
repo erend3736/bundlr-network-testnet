@@ -913,7 +913,16 @@ async def sanal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     open_mine = [s for s in kb.open_signals() if s.get("kullanici") == "girdi"]
     lines = [f"💼 SANAL KASA (gerçek para yok · başlangıç {start:.0f}$)", ""]
     lines += block("👤 'Girdim' dediğin işlemler", mine)
-    lines += [""] + block("🤖 Botun bütün sinyallerine girseydin", allb)
+    lines += [""] + block("🤖 Botun bütün sinyallerine girseydin (şimdiki sistem)", allb)
+    fixed, same = portfolio.experiment(kb, start)
+    lines += [""] + block("🧪 DENEME CÜZDANI: yalnız pump & dump, sabit %1 stop / %3 hedef", fixed)
+    lines += block("   ↔️ Aynı pump/dump işlemleri şimdiki stop/hedefle", same)
+    if fixed["islem"] and same["islem"]:
+        diff = fixed["kasa"] - same["kasa"]
+        lines.append(("   → Şu an sabit %1/%3 önde: " if diff > 0 else "   → Şu an şimdiki ayar önde: ")
+                     + f"{abs(diff):.2f}$ fark ({fixed['islem']} işlem; 15+ işlemden önce şans payı yüksek)")
+    lines.append("   (Deneme cüzdanı gerçek sinyallerin yeniden oynanmasıyla hesaplanır; her işlemde kasanın %2'si "
+                 "riske girer. Sinyal kapandıktan birkaç saat sonra eklenir.)")
     if open_mine:
         lines.append("\n⏳ Açık pozisyonların (kapanınca kasaya eklenir):")
         for s in open_mine:

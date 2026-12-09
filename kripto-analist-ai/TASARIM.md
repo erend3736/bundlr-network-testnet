@@ -87,3 +87,7 @@ Kaldırmak için: VARIANTS'tan ("sabit", ...) satırları ve fixed_test çağrı
 ile oynatır (sabit_1_3). Daha önce oynatılmış sinyaller de bir kez yeniden oynatılır. Özet hem bütün sinyaller
 hem yalnız pump'ta long sinyalleri için ayrı satır verir (gerçekte ort. R / sabitle ort. R). En az 15 sinyalde
 şans payı dışında fark çıkarsa bir kez bildirilir. Davranışı değiştirmez; karar kullanıcıyla birlikte verilir.
+**Deneme cüzdanı (/sanal):** yalnız pump & dump sinyalleri, gölge denemedeki sabit %1/%3 sonucuyla 100$'dan
+başlayan ayrı bir sanal kasa (portfolio.experiment). Yanında aynı pump/dump işlemleri şimdiki stop/hedefle
+hesaplanır; ikisinde de her işlemde kasanın %2'si riske girer, böylece fark yalnız çıkış kuralından gelir.
+Ana sanal kasa (🤖 bütün sinyaller) değişmedi.

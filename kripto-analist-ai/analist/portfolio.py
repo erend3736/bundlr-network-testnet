@@ -113,3 +113,55 @@ def open_line(kb, s: dict, price: float | None) -> str:
     if o["simdi"] is not None:
         parts.append(f"şimdi kapatsan toplam {o['simdi']:+.2f}$")
     return f"#{s['id']} {s['sembol']}: " + (" · ".join(parts) if parts else "henüz girişte")
+
+
+# ---------------- deneme cüzdanı: yalnız pump & dump, sabit %1 stop / %3 hedef ----------------
+# Gölge deneme (replay.py) her kapanan gerçek pump/dump sinyalini bir de sabit %1/%3 ile oynatır.
+# Bu cüzdan o sonuçlarla 100$'dan başlar. Adil olsun diye karşılaştırma cüzdanı AYNI pump/dump sinyallerini
+# şimdiki stop/hedefle oynatır; ikisinde de her işlemde kasanın aynı %'si (RISK_PER_TRADE) riske girer.
+
+def _replayed_pumpdump(kb) -> list[dict]:
+    import json
+
+    rows = kb.db.execute(
+        "SELECT id, sembol, yon, cikis_zamani, geriye_bakis FROM sinyaller WHERE durum='kapandi' "
+        "AND geriye_bakis LIKE '%sabit_1_3%' AND (kurulum LIKE 'kural|pump|%' OR kurulum LIKE 'kural|dump|%')")
+    out = []
+    for r in rows:
+        try:
+            res = json.loads(r["geriye_bakis"])
+            out.append({"id": r["id"], "sembol": r["sembol"], "yon": r["yon"], "cikis_zamani": r["cikis_zamani"],
+                        "gercek": float(res["gercek"]), "sabit": float(res["gercek"]) + float(res["sabit_1_3"])})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def simulate_r(items: list[dict], key: str, start: float = 100.0) -> dict:
+    """R sonuçlarından kasa: her işlemde kasanın RISK_PER_TRADE %'i riske girer (komisyon R'nin içinde)."""
+    from .agent import RISK_PER_TRADE
+
+    bal, trades = start, []
+    for it in sorted(items, key=lambda x: x.get("cikis_zamani") or ""):
+        pnl = bal * RISK_PER_TRADE / 100 * it[key]
+        bal += pnl
+        trades.append({"id": it["id"], "sembol": it["sembol"], "yon": it["yon"], "kar": round(pnl, 2),
+                       "teminat": 0.0, "kasa": round(bal, 2)})
+    wins = [t for t in trades if t["kar"] > 0]
+    peak, max_dd = start, 0.0
+    for t in trades:
+        peak = max(peak, t["kasa"])
+        max_dd = max(max_dd, (peak - t["kasa"]) / peak * 100)
+    return {
+        "baslangic": start, "kasa": round(bal, 2), "kar": round(bal - start, 2),
+        "kar_%": round((bal / start - 1) * 100, 2), "islem": len(trades), "kazanan": len(wins),
+        "en_iyi": max(trades, key=lambda t: t["kar"]) if trades else None,
+        "en_kotu": min(trades, key=lambda t: t["kar"]) if trades else None,
+        "en_buyuk_dusus_%": round(max_dd, 1), "islemler": trades,
+    }
+
+
+def experiment(kb, start: float = 100.0) -> tuple[dict, dict]:
+    """(deneme cüzdanı: pump/dump + sabit %1/%3, karşılaştırma: aynı işlemler şimdiki ayarla)"""
+    items = _replayed_pumpdump(kb)
+    return simulate_r(items, "sabit", start), simulate_r(items, "gercek", start)

@@ -435,3 +435,28 @@ def test_shadow_fixed_stop_for_pump_signals(tmp_path):
     summary = kb.setting(replay.SUMMARY_KEY)
     assert "pump'ta long'da sabit %1 stop / %3 hedef olsaydı" in summary and "sabitle" in summary
     assert any("pump'ta long'da sabit" in c and "daha iyi" in c for c in changes)
+
+
+def test_experiment_wallet_pump_dump_fixed(tmp_path):
+    """Deneme cüzdanı: yalnız pump/dump sinyalleri, gölge sabit %1/%3 sonucu ile 100$'dan; yanında aynı işlemler
+    şimdiki ayarla. Diğer kurulumlar ve gölgesi olmayan sinyaller sayılmaz."""
+    import json
+    from analist import portfolio
+    kb = KnowledgeBase(tmp_path / "ex.db")
+    t0 = pd.Timestamp("2026-12-01T10:00:00Z")
+
+    def add(kur, res, i):
+        k = kb.add_signal(sembol="X/USDT", yon="long", mod="kural", zaman_dilimi="5m", olusturma_fiyati=100.0,
+                          giris_alt=99.9, giris_ust=100.1, stop=97.0, hedef1=103.6, hedef2=106.0, guven=0.5,
+                          gerekce="t", bitis=t0.isoformat(), olusturma=t0.isoformat(), kurulum=kur)
+        kb.update_signal(k, durum="kapandi", r_katsayi=res.get("gercek", 0), cikis_zamani=f"2026-12-0{i}T10:00:00",
+                         geriye_bakis=json.dumps(res))
+    add("kural|pump|long|a|b", {"gercek": 1.0, "sabit_1_3": 1.9}, 1)     # sabitle +2.9R
+    add("kural|dump|short|a|b", {"gercek": -1.1, "sabit_1_3": 0.0}, 2)   # ikisinde de stop
+    add("kural|anlik|long|a|b", {"gercek": 2.0, "sabit_1_3": 0.9}, 3)    # pump/dump değil: sayılmaz
+    add("kural|pump|long|a|b", {"gercek": 0.5}, 4)                        # gölgesi yok: sayılmaz
+    fixed, same = portfolio.experiment(kb, 100.0)
+    assert fixed["islem"] == same["islem"] == 2
+    assert abs(fixed["kasa"] - 100 * 1.058 * (1 - 0.022)) < 0.05     # +%5.8 sonra -%2.2
+    assert abs(same["kasa"] - 100 * 1.02 * (1 - 0.022)) < 0.05
+    assert fixed["kasa"] > same["kasa"]
