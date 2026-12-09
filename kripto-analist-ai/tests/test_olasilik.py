@@ -374,40 +374,6 @@ def test_listing_backtest(tmp_path, monkeypatch):
     assert all(r["kurulum"].startswith("kural|listeleme|long") for r in rows)
 
 
-def test_fixed_one_percent_stop_three_percent_target():
-    from analist import pump, tracker
-    p = rule_params.DEFAULTS | {"sabit_stop_pct": 1.0, "sabit_hedef_pct": 3.0}
-    assert rule_params.fixed(p) and "SABİT" in rule_params.describe(p)
-    df5, df1h = _with_jumps(seed=11)
-    ind = backtest.indicators(df5, df1h)
-    lv, rows = backtest._levels(df5), list(ind.itertuples())
-    plan = None
-    for i in range(300, len(rows)):
-        c = backtest._cand(rows[i], i, lv, "long")
-        plan = pump.plan_from({"sembol": "X", "tur": "anlik", "fiyat": 1}, c, True, None, p)
-        if plan:
-            break
-    mid = (plan["giris_alt"] + plan["giris_ust"]) / 2
-    assert abs((mid - plan["stop"]) / mid * 100 - 1.0) < 1e-6
-    assert plan["hedef1"] == plan["hedef2"] and abs((plan["hedef2"] / mid - 1) * 100 - 3.0) < 1e-6
-    assert plan["iz_mesafe"] is None
-    # hedefe gelince TAMAMI kapanır: +3R (komisyon öncesi)
-    s = dict(plan) | {"id": 1, "durum": "aktif", "giris_fiyati": mid, "stop_guncel": plan["stop"], "tp1_vuruldu": 0,
-                      "bitis": "2099-01-01T00:00:00+00:00"}
-    s.pop("_sure_saat")
-    ev = tracker.step(s, mid * 1.031, mid * 0.995, mid * 1.03, datetime.now(timezone.utc))
-    closed = [u for k, u in ev if k == "tp2"]
-    assert closed and abs(closed[0]["r_katsayi"] - 3.0) < 0.05
-    # geçmiş veride yan yana deneme ve ayar varyantı
-    data = {"X/USDT": {"df": df5, "ind": ind, "lv": lv}}
-    base = backtest.run(data, rule_params.DEFAULTS)
-    line = backtest.fixed_test(data, rule_params.DEFAULTS, "kisa", base)[0]
-    assert "Sabit %1 stop / %3 hedef" in line and "10 işlemde ortalama" in line
-    v = backtest._variant(rule_params.DEFAULTS, "sabit", (1.0, 3.0), "kisa")
-    assert v["sabit_stop_pct"] == 1.0 and v["sabit_hedef_pct"] == 3.0
-    print(line)
-
-
 def test_shadow_fixed_stop_for_pump_signals(tmp_path):
     """Gölge deneme: gerçek pump sinyalleri sabit %1 stop / %3 hedefle de oynatılır, ayrı özetlenir."""
     import json

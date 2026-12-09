@@ -314,9 +314,7 @@ VARIANTS = [  # mevcut ayarların komşuları: her biri tek bir şeyi değiştir
     ("hedef2_r", +0.5), ("hedef2_r", -0.5), ("min_puan", +1), ("sure_saat", "+%25"), ("sure_saat", "-%25"),
     ("min_stop_pct", "+%30"), ("stop_yontemi", "yapi"), ("stop_yontemi", "atr"),
     ("iz_atr", +3), ("iz_atr", -3), ("iz_atr", +1), ("iz_atr", -1),   # iz süren stop aç/kapat/genişlet/daralt
-    ("sabit", (1.0, 3.0)), ("sabit", (0.0, 0.0)),   # kullanıcının denemesi: sabit %1 stop / %3 hedef (aç/kapat)
 ]
-FIXED = (1.0, 3.0)   # sabit deneme: stop %, hedef %
 
 
 def _halves(trades: list[dict]) -> tuple[list[float], list[float]]:
@@ -327,9 +325,7 @@ def _halves(trades: list[dict]) -> tuple[list[float], list[float]]:
 
 def _variant(base: dict, key: str, step, mode: str) -> dict:
     p = dict(base)
-    if key == "sabit":
-        p["sabit_stop_pct"], p["sabit_hedef_pct"] = step
-    elif key == "stop_yontemi":
+    if key == "stop_yontemi":
         p[key] = step
     elif isinstance(step, str):
         p[key] = base[key] * (1 + float(step.replace("%", "")) / 100)
@@ -358,35 +354,6 @@ def compare_params(data: dict, base: dict, base_trades: list[dict], mode: str = 
     if not best:
         return None, ""
     return best, f"{best_desc} → {stats.describe(best_s)} (iki ayrı dönemde de daha iyi çıktı)"
-
-
-def fixed_test(data: dict, params: dict, mode: str, base_trades: list[dict],
-               turs: tuple[str, ...] | None = None, slip: float = 0.0) -> list[str]:
-    """Kullanıcının denemesi: stop hep %1, hedef hep %3 olsaydı? Şimdiki ayarla yan yana (komisyon dahil).
-    Sabit stopta 1R = %1, yani ortalama R doğrudan işlem başına % sonuçtur."""
-    st, tg = FIXED
-    p = params | {"sabit_stop_pct": st, "sabit_hedef_pct": tg}
-    pick = (lambda t: t["kurulum"].split("|")[1] in turs) if turs else (lambda t: True)
-    tr = [t for t in run(data, p, mode) if pick(t)]
-    base = [_slip(t, slip) if slip else t["r"] for t in base_trades if pick(t)]
-    rs = [_slip(t, slip) if slip else t["r"] for t in tr]
-    if not rs:
-        return [f"   🎯 Sabit %{st:g} stop / %{tg:g} hedef denemesi: işlem çıkmadı"]
-    s, b = stats.summarize(rs), stats.summarize(base)
-    v, _ = stats.verdict(rs, 10)
-    won = sum(r > 0 for r in rs)
-    if rule_params.fixed(params):
-        cmp = "şu an zaten bu ayar kullanılıyor"
-    elif stats.better_than(rs, base, 15):
-        cmp = f"şimdiki ayardan ({b['ort']:+.2f}R) anlamlı biçimde İYİ"
-    elif stats.better_than(base, rs, 15):
-        cmp = f"şimdiki ayardan ({b['ort']:+.2f}R) anlamlı biçimde KÖTÜ"
-    else:
-        cmp = f"şimdiki ayarla ({b['ort']:+.2f}R) arasında anlamlı fark yok"
-    extra = f", %{slip:g} kötü dolumla" if slip else ""
-    return [f"   🎯 Sabit %{st:g} stop / %{tg:g} hedef denemesi{extra}: {len(rs)} işlemin {won}'i kârla kapandı "
-            f"(%{100 * won / len(rs):.0f}; kâr için en az ~%28 gerekir) · 10 işlemde ortalama %{10 * s['ort']:+.1f} "
-            f"(kaldıraçsız) {VERDICT_MARK[v].split()[0]} · {cmp}"]
 
 
 def learn_hours(trades: list[dict]) -> tuple[list[int], list[str]]:
@@ -460,11 +427,6 @@ def learn_mode(kb: KnowledgeBase, data: dict, mode: str, changes: list[str] | No
                           "belirsiz": "➖ artı/eksi belli değil (şans payı yüksek)",
                           "az_veri": "… karar için işlem az"}[v])
     kb.set_setting(f"gecmis_karar_{mode}", v)
-    try:
-        lines += fixed_test(data, rule_params.load(kb, mode), mode, trades,
-                            tuple(x for x in STRATEGIES[mode] if not (mode == "kisa" and with_events and x in EVENT_TURS)))
-    except Exception as exc:
-        log.warning("sabit stop denemesi yapılamadı: %s", exc)
     # Strateji strateji: hangisi gerçekten kazandırıyor? Kanıtlanmış zarar ettireni canlıda durdur.
     groups: dict[str, list[float]] = {}
     for tr in trades:
@@ -632,12 +594,6 @@ def learn_events(kb: KnowledgeBase, data: dict, changes: list[str], fair: dict |
             rs += [x["r"] for x in kb.backtest_rows("haber") if x["kurulum"].split("|")[1] == "dip"]
         sv, ss = _set_verdict(kb, tur, rs, changes)
         lines.append(f"   • {STRATEGY_NAME[tur]}: {stats.describe(ss)} {VERDICT_MARK[sv]}")
-    try:
-        for tur in ("pump", "dump"):
-            ln = fixed_test(data, rule_params.load(kb, "kisa"), "olay", trades, (tur,), SLIPS[0])[0]
-            lines.append(ln.replace("Sabit", f"{STRATEGY_NAME[tur]}: sabit", 1))
-    except Exception as exc:
-        log.warning("sabit stop denemesi (olay) yapılamadı: %s", exc)
     fair_trades = run(fair, rule_params.load(kb, "kisa"), "olay") if fair else None
     rl, rv = robustness(trades, fair_trades, len(fair or {}))
     lines += rl

@@ -34,8 +34,6 @@ DEFAULTS = {
     "btc_filtre_pct": 1.0,      # BTC son 1 saatte bu kadar % düştüyse altcoin long yok (yükseldiyse short yok)
     "iz_atr": 0.0,              # >0: hedef 1'den sonra kalan yarı iz süren stop'la (bu kadar ATR geriden) taşınır,
                                 #     büyük hareketler (%20-30) yakalanabilsin; 0 = sabit hedef 2
-    "sabit_stop_pct": 0.0,      # >0: stop her zaman girişten bu kadar % (ATR yerine); 0 = kapalı
-    "sabit_hedef_pct": 0.0,     # sabit stop açıkken: tamamı bu % kârda kapanır (kısmi kapanış yok)
 }
 
 # Güvenlik sınırları: bot bu aralıkların dışına çıkamaz
@@ -45,7 +43,6 @@ BOUNDS = {
     "hedef1_r": (0.8, 2.5), "hedef2_r": (1.5, 5.0), "min_puan": (3.0, 9.0), "giris_puani": (6.0, 10.0),
     "long_max_rsi": (60.0, 95.0), "short_min_rsi": (5.0, 40.0), "sure_saat": (1.0, 6.0),
     "max_kaldirac": (1.0, 3.0), "btc_filtre_pct": (0.5, 3.0), "iz_atr": (0.0, 6.0),
-    "sabit_stop_pct": (0.0, 3.0), "sabit_hedef_pct": (0.0, 10.0),
 }
 METHODS = {"atr", "yapi"}
 KEY = "kural_parametreleri"
@@ -134,7 +131,6 @@ LABELS = {
     "long_max_rsi": "long için en yüksek RSI", "short_min_rsi": "short için en düşük RSI",
     "sure_saat": "süre (saat)", "max_kaldirac": "en fazla kaldıraç", "btc_filtre_pct": "BTC filtresi %",
     "iz_atr": "iz süren stop (ATR, 0=kapalı)",
-    "sabit_stop_pct": "sabit stop % (0=kapalı)", "sabit_hedef_pct": "sabit hedef %",
 }
 
 
@@ -149,13 +145,7 @@ def describe(p: dict) -> str:
             f"Tarama puanı ≥ {p['giris_puani']:g} (pump ≥ {p['min_puan']:g}) · Long RSI < {p['long_max_rsi']:g}, Short RSI > {p['short_min_rsi']:g} · "
             f"{p['sure_saat']:g} saat · en fazla {p['max_kaldirac']:g}x · "
             f"BTC 1 saatte %{p['btc_filtre_pct']:g} ters giderse işlem yok"
-            + (f" · hedef 1'den sonra iz süren stop ({p['iz_atr']:g} ATR)" if p.get("iz_atr") else "")
-            + (f" · SABİT: stop %{p['sabit_stop_pct']:g}, hedef %{p['sabit_hedef_pct']:g} (yukarıdaki stop/hedef yerine)"
-               if fixed(p) else ""))
-
-
-def fixed(p: dict) -> bool:
-    return bool(p.get("sabit_stop_pct")) and bool(p.get("sabit_hedef_pct"))
+            + (f" · hedef 1'den sonra iz süren stop ({p['iz_atr']:g} ATR)" if p.get("iz_atr") else ""))
 
 
 # ---------------- Kredisiz öğrenme: stop sonrası ne oldu? ----------------

@@ -339,7 +339,7 @@ def tune_rule_params(kb: KnowledgeBase, force: bool = False) -> str | None:
     why = proposal.pop("gerekce")
     # Yavaş yavaş: her ayar bir seferde aralığının en fazla %25'i kadar oynayabilir
     for k, (lo, hi) in rp.BOUNDS.items():
-        if k not in proposal:  # Claude'a sorulmayan ayarlar (ör. sabit stop denemesi) olduğu gibi kalır
+        if k not in proposal:  # Claude'a sorulmayan ayarlar olduğu gibi kalır
             proposal[k] = cur[k]
             continue
         step = (hi - lo) * MAX_STEP
