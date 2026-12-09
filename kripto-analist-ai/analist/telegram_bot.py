@@ -921,8 +921,8 @@ async def sanal(update: Update, context: ContextTypes.DEFAULT_TYPE):
         diff = fixed["kasa"] - same["kasa"]
         lines.append(("   → Şu an sabit %1/%3 önde: " if diff > 0 else "   → Şu an şimdiki ayar önde: ")
                      + f"{abs(diff):.2f}$ fark ({fixed['islem']} işlem; 15+ işlemden önce şans payı yüksek)")
-    lines.append("   (Deneme cüzdanı gerçek sinyallerin yeniden oynanmasıyla hesaplanır; her işlemde kasanın %2'si "
-                 "riske girer. Sinyal kapandıktan birkaç saat sonra eklenir.)")
+    lines.append(f"   (Her işleme kasanın %{portfolio.EXPERIMENT_MARGIN_PCT:g}'si sinyalin kaldıracıyla girer, kalanı kenarda "
+                 "durur. Gerçek sinyallerin yeniden oynanmasıyla hesaplanır, sinyal kapandıktan birkaç saat sonra eklenir.)")
     if open_mine:
         lines.append("\n⏳ Açık pozisyonların (kapanınca kasaya eklenir):")
         for s in open_mine:

@@ -89,5 +89,5 @@ hem yalnız pump'ta long sinyalleri için ayrı satır verir (gerçekte ort. R /
 şans payı dışında fark çıkarsa bir kez bildirilir. Davranışı değiştirmez; karar kullanıcıyla birlikte verilir.
 **Deneme cüzdanı (/sanal):** yalnız pump & dump sinyalleri, gölge denemedeki sabit %1/%3 sonucuyla 100$'dan
 başlayan ayrı bir sanal kasa (portfolio.experiment). Yanında aynı pump/dump işlemleri şimdiki stop/hedefle
-hesaplanır; ikisinde de her işlemde kasanın %2'si riske girer, böylece fark yalnız çıkış kuralından gelir.
+hesaplanır; ikisinde de her işleme kasanın %50'si sinyalin kaldıracıyla teminat olarak girer, yarısı kenarda kalır (ANALIST_DENEME_TEMINAT), böylece fark yalnız çıkış kuralından gelir.
 Ana sanal kasa (🤖 bütün sinyaller) değişmedi.

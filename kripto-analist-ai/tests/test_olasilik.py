@@ -457,6 +457,9 @@ def test_experiment_wallet_pump_dump_fixed(tmp_path):
     add("kural|pump|long|a|b", {"gercek": 0.5}, 4)                        # gölgesi yok: sayılmaz
     fixed, same = portfolio.experiment(kb, 100.0)
     assert fixed["islem"] == same["islem"] == 2
-    assert abs(fixed["kasa"] - 100 * 1.058 * (1 - 0.022)) < 0.05     # +%5.8 sonra -%2.2
-    assert abs(same["kasa"] - 100 * 1.02 * (1 - 0.022)) < 0.05
+    # %50 teminat, 1x: sabitte +2.9R × %1 stop = +%1.45, sonra -1.1R × %1 = -%0.55
+    assert abs(fixed["kasa"] - 100 * (1 + 0.5 * 0.029) * (1 - 0.5 * 0.011)) < 0.02
+    assert fixed["islemler"][0]["teminat"] == 50.0
+    # şimdiki ayar: stop %3 (100 → 97): +1R = +%1.5, -1.1R × %3 = -%1.65
+    assert abs(same["kasa"] - 100 * (1 + 0.5 * 0.03) * (1 - 0.5 * 0.033)) < 0.02
     assert fixed["kasa"] > same["kasa"]
