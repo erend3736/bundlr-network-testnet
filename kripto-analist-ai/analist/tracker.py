@@ -230,6 +230,32 @@ def check_shadows(kb: KnowledgeBase, ex=None) -> int:
     return closed
 
 
+def backfill_shadows(kb: KnowledgeBase) -> int:
+    """Açık sinyallere ikiz aç (A/B cüzdanlarına ekle). Zaten girilmiş olanlarda girişten bu yana fiyat yolunu
+    mumlarla oynat: arada %1 stop ya da %3 hedef görüldüyse ikiz ona göre kapanır (temkinli: aynı mumda stop önce)."""
+    made = kb.add_missing_shadows()
+    for gid in made:
+        g = dict(kb.db.execute("SELECT * FROM golge WHERE id=?", (gid,)).fetchone())
+        if g["durum"] != "aktif" or not g.get("giris_zamani"):
+            continue
+        try:
+            since = datetime.fromisoformat(g["giris_zamani"])
+            if since.tzinfo is None:
+                since = since.replace(tzinfo=timezone.utc)
+            hours = (datetime.now(timezone.utc) - since).total_seconds() / 3600
+            tf = "1m" if hours <= 15 else "5m" if hours <= 80 else "1h"
+            df = market_data.ohlcv(g["sembol"], tf, limit=1000, since_ms=int(since.timestamp() * 1000))
+        except Exception:
+            continue
+        for t, row in df.iterrows():
+            for _, upd in step(g, float(row["high"]), float(row["low"]), float(row["close"]), t.to_pydatetime()):
+                kb.update_shadow(gid, **upd)
+                g = g | upd
+            if g["durum"] != "aktif":
+                break
+    return len(made)
+
+
 def check(kb: KnowledgeBase) -> list[dict]:
     """Tüm açık sinyalleri bir kez kontrol eder. Gönderilecek mesajlar: [{"text", "buttons"}]."""
     try:

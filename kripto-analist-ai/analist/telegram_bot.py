@@ -895,46 +895,42 @@ async def sanal(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return await update.message.reply_text("Kullanım: /sanal  veya  /sanal 500 (başlangıç kasası, dolar)")
         kb.set_setting(portfolio.START_KEY, str(amount))
     start = portfolio.start_balance(kb)
+    try:  # açık sinyalleri A/B cüzdanlarına ekle (eklenmişse bir şey yapmaz)
+        await asyncio.to_thread(lambda: tracker.backfill_shadows(_kb()))
+    except Exception:
+        log.exception("A/B cüzdan ekleme hatası")
     mine = portfolio.simulate(portfolio.closed_rows(kb, only_user=True), start)
     allb = portfolio.simulate(portfolio.closed_rows(kb, only_user=False), start)
-
-    def block(title: str, r: dict) -> list[str]:
-        if not r["islem"]:
-            return [f"{title}: henüz kapanan işlem yok."]
-        icon = "🟢" if r["kar"] >= 0 else "🔴"
-        out = [f"{title}:",
-               f"{icon} {r['baslangic']:.0f}$ → {r['kasa']:.2f}$ ({r['kar']:+.2f}$, {r['kar_%']:+.1f}%)",
-               f"{r['islem']} işlem · {r['kazanan']} kazanç · en büyük düşüş %{r['en_buyuk_dusus_%']}"]
-        if r["en_iyi"]:
-            out.append(f"En iyi: #{r['en_iyi']['id']} {r['en_iyi']['sembol']} {r['en_iyi']['kar']:+.2f}$ · "
-                       f"En kötü: #{r['en_kotu']['id']} {r['en_kotu']['sembol']} {r['en_kotu']['kar']:+.2f}$")
-        return out
-
-    open_mine = [s for s in kb.open_signals() if s.get("kullanici") == "girdi"]
-    lines = [f"💼 SANAL KASA (gerçek para yok · başlangıç {start:.0f}$)", ""]
-    lines += block("👤 'Girdim' dediğin işlemler", mine)
-    lines += [""] + block("🤖 Botun bütün sinyallerine girseydin (şimdiki sistem)", allb)
     r = portfolio.ab(kb)
-    lines += ["", f"🆚 İKİ AYRI CÜZDAN (ikisi de {portfolio.AB_START:.0f}$, aynı sinyaller, her işleme kasanın "
-                  f"%{portfolio.AB_MARGIN_PCT:g}'si):"]
-    lines += block("🅰️ Botun kendi stop/hedefiyle", r["a"]) + [f"   açık pozisyon: {r['a_acik']}"]
-    lines += block("🅱️ %1 stop / %3 hedefle", r["b"]) + [f"   açık pozisyon: {r['b_acik']}"]
+
+    def line(title: str, x: dict, acik: int | None = None) -> str:
+        icon = "⚪" if not x["islem"] else "🟢" if x["kar"] >= 0 else "🔴"
+        tail = f" · {acik} açık" if acik else ""
+        return (f"{icon} {title}: {x['baslangic']:.0f}$ → {x['kasa']:.2f}$ ({x['kar_%']:+.1f}%) · "
+                f"{x['islem']} işlem, {x['kazanan']} kazanç{tail}")
+
+    lines = ["💼 SANAL KASA (gerçek para yok)",
+             line("Senin işlemlerin", mine),
+             line("Botun tüm sinyalleri", allb),
+             "",
+             f"🆚 Yarış (ikisi de {portfolio.AB_START:.0f}$, aynı sinyaller, işleme kasanın yarısı):",
+             line("🅰️ Botun hedefi", r["a"], r["a_acik"]),
+             line("🅱️ %1 stop / %3 hedef", r["b"], r["b_acik"])]
     if r["a"]["islem"] and r["b"]["islem"]:
         diff = r["b"]["kasa"] - r["a"]["kasa"]
-        lines.append(("→ Şu an 🅱️ (%1/%3) önde: " if diff > 0 else "→ Şu an 🅰️ (botun hedefi) önde: ")
-                     + f"{abs(diff):.2f}$ fark (15+ işlemden önce şans payı yüksek)")
-    if r["a_pd"]["islem"] or r["b_pd"]["islem"]:
-        lines.append(f"   Yalnız pump & dump: 🅰️ {r['a_pd']['kasa']:.2f}$ ({r['a_pd']['islem']} işlem) · "
-                     f"🅱️ {r['b_pd']['kasa']:.2f}$ ({r['b_pd']['islem']} işlem)")
+        lines.append(f"→ {'🅱️' if diff > 0 else '🅰️'} önde: {abs(diff):.2f}$")
+    open_mine = [s for s in kb.open_signals() if s.get("kullanici") == "girdi"]
     if open_mine:
-        lines.append("\n⏳ Açık pozisyonların (kapanınca kasaya eklenir):")
+        bal = mine["kasa"]
+        parts = []
         for s in open_mine:
             try:
                 price = await asyncio.to_thread(market_data.last_price, s["sembol"])
             except Exception:
                 price = None
-            lines.append("• " + portfolio.open_line(kb, s, price))
-    lines.append("\nHesap: botun önerdiği teminat ve kaldıraç, %0,1 komisyon dahil. Başlangıcı değiştir: /sanal 500")
+            now = portfolio.open_pnl(s, bal, price)["simdi"]
+            parts.append(f"{s['sembol'].split('/')[0]} {now:+.2f}$" if now is not None else s["sembol"].split("/")[0])
+        lines += ["", "⏳ Açık: " + " · ".join(parts)]
     await update.message.reply_text("\n".join(lines))
 
 
@@ -1079,6 +1075,16 @@ async def on_startup(app: Application) -> None:
         except Exception:
             log.exception("güncelleme bildirimi gönderilemedi")
         UPDATE_MARKER.unlink(missing_ok=True)
+
+
+async def ab_backfill_job(context: ContextTypes.DEFAULT_TYPE):
+    """Açılışta: ikizi olmayan açık sinyalleri A/B cüzdanlarına ekle (sessiz)."""
+    try:
+        n = await asyncio.to_thread(lambda: tracker.backfill_shadows(_kb()))
+        if n:
+            log.info("A/B cüzdanlarına %s açık sinyal eklendi", n)
+    except Exception:
+        log.exception("A/B cüzdan ekleme hatası")
 
 
 async def track_job(context: ContextTypes.DEFAULT_TYPE):
@@ -1272,6 +1278,7 @@ def main() -> None:
     if ALLOWED:
         jq = app.job_queue
         jq.run_repeating(track_job, interval=config.TRACK_SECONDS, first=10)  # sinyal takibi
+        jq.run_once(ab_backfill_job, when=5, name="ab-cuzdan")  # açık sinyalleri A/B cüzdanlarına ekle (bir kez)
         if PUMP_SECONDS > 0:
             jq.run_repeating(pump_job, interval=PUMP_SECONDS, first=60, name="pump")
         jq.run_repeating(news_job, interval=config.NEWS_MINUTES * 60, first=30)  # haber + son dakika

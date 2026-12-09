@@ -468,3 +468,25 @@ def test_ab_wallets_live_shadow_positions(tmp_path):
     assert abs(r["b"]["kasa"] - (100 + 50 * 0.03 - 50 * 0.001)) < 0.02       # 50$ × %3 − komisyon
     assert abs(r["a"]["kasa"] - (100 + 50 * 0.03 - 50 * 0.001)) < 0.02       # 50$ × (1R × %3 stop)
     assert r["b"]["islemler"][0]["teminat"] == 50.0
+
+
+def test_backfill_open_signals_into_ab(tmp_path, monkeypatch):
+    """Özellikten önce açılmış (ikizi olmayan) sinyaller A/B cüzdanlarına eklenir; girilmiş olanda girişten bu
+    yana fiyat yolu oynatılır: arada %3 görüldüyse 🅱️ ikizi hedefte kapanır."""
+    from analist import market_data, tracker
+    kb = KnowledgeBase(tmp_path / "bf.db")
+    t0 = datetime.now(timezone.utc) - timedelta(hours=2)
+    sid = kb.add_signal(sembol="Y/USDT", yon="long", mod="kural", zaman_dilimi="5m", olusturma_fiyati=50.0,
+                        giris_alt=49.9, giris_ust=50.1, stop=48.0, hedef1=52.0, hedef2=54.0, guven=0.5,
+                        gerekce="t", bitis=(t0 + timedelta(hours=6)).isoformat(), olusturma=t0.isoformat())
+    kb.db.execute("DELETE FROM golge"); kb.db.commit()          # eski sinyal gibi: ikizi yok
+    kb.update_signal(sid, durum="aktif", giris_fiyati=50.0, giris_zamani=t0.isoformat())
+    idx = pd.date_range(t0, periods=60, freq="1min", tz="UTC")
+    close = np.r_[np.linspace(50, 51.7, 30), np.linspace(51.7, 50.5, 30)]   # %3,4 yukarı gidip geri döndü
+    df = pd.DataFrame({"open": close, "high": close + 0.01, "low": close - 0.01, "close": close, "volume": 1.0},
+                      index=idx)
+    monkeypatch.setattr(market_data, "ohlcv", lambda *a, **k: df)
+    assert tracker.backfill_shadows(kb) == 1
+    g = kb.db.execute("SELECT * FROM golge WHERE ana_id=?", (sid,)).fetchone()
+    assert g["durum"] == "kapandi" and abs(g["r_katsayi"] - 3.0) < 0.01 and abs(g["stop"] - 49.5) < 1e-9
+    assert tracker.backfill_shadows(kb) == 0                   # ikinci kez eklemez

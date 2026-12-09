@@ -379,6 +379,25 @@ class KnowledgeBase:
              s["bitis"], s["giris_alt"], s["giris_ust"], stop, stop, tgt, tgt))
         self.db.commit()
 
+    def add_missing_shadows(self) -> list[int]:
+        """Açık olup ikizi olmayan sinyallere ikiz aç. Zaten girilmiş (aktif) sinyalin ikizi aynı giriş fiyatından
+        aktif başlar; stop/hedef o fiyata göre %1/%3. Açılan ikizlerin id'lerini döner (geçmiş yolu tracker işler)."""
+        made = []
+        for s in self.open_signals():
+            if self.db.execute("SELECT 1 FROM golge WHERE ana_id=?", (s["id"],)).fetchone():
+                continue
+            self._add_shadow(s["id"])
+            gid = self.db.execute("SELECT MAX(id) FROM golge WHERE ana_id=?", (s["id"],)).fetchone()[0]
+            if gid is None:
+                continue
+            if s["durum"] == "aktif" and s.get("giris_fiyati"):
+                e, sign = float(s["giris_fiyati"]), (-1 if s.get("yon") == "short" else 1)
+                stop, tgt = e * (1 - sign * self.SHADOW_STOP_PCT / 100), e * (1 + sign * self.SHADOW_TARGET_PCT / 100)
+                self.update_shadow(gid, durum="aktif", giris_fiyati=e, giris_zamani=s.get("giris_zamani"),
+                                   stop=stop, stop_guncel=stop, hedef1=tgt, hedef2=tgt)
+            made.append(gid)
+        return made
+
     def open_shadows(self) -> list[dict]:
         return [dict(r) for r in self.db.execute(
             "SELECT * FROM golge WHERE durum IN ('bekliyor','aktif') ORDER BY id")]

@@ -92,3 +92,5 @@ açılır (tablo `golge`): stop girişten %1, tamamı %3'te kapanır. İkizler t
 ilerler, mesaj atmaz, istatistiklere/öğrenmeye karışmaz. /sanal'da iki ayrı 100$ cüzdan: 🅰️ botun kendi stop/hedefi,
 🅱️ %1/%3; ikisinde de her işleme kasanın %50'si sinyalin kaldıracıyla girer (ANALIST_DENEME_TEMINAT), yalnız
 ikizi olan sinyaller sayılır; ayrıca yalnız pump & dump satırı.
+Açılışta ve /sanal'da ikizi olmayan açık sinyallere ikiz eklenir (tracker.backfill_shadows); zaten girilmiş
+olanda ikiz aynı giriş fiyatından başlar ve girişten bu yana mumlar oynatılır. /sanal sade: her kasa tek satır.
