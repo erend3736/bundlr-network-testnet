@@ -209,6 +209,11 @@ def plan_from(hit: dict, cand: dict, has_futures: bool, stats: dict | None = Non
     trail = float(p.get("iz_atr") or 0) * atr
     # İz süren stop varsa hedef 2 yalnız üst sınırdır (12R): kalan yarı büyük harekete kadar taşınabilir
     h1, h2 = mid + sign * p["hedef1_r"] * risk, mid + sign * (12 if trail else p["hedef2_r"]) * risk
+    if p.get("sabit_stop_pct") and p.get("sabit_hedef_pct"):
+        # Sabit deneme: stop girişten tam %x, hedef tam %y; tamamı hedefte kapanır (hedef 1 = hedef 2)
+        risk = mid * p["sabit_stop_pct"] / 100
+        stop, trail, how = mid - sign * risk, 0.0, f"sabit %{p['sabit_stop_pct']:g}"
+        h1 = h2 = mid + sign * mid * p["sabit_hedef_pct"] / 100
     if min(lo, stop, h1, h2) <= 0:
         return None
     stop_pct = risk / mid * 100

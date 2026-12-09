@@ -76,3 +76,10 @@ başka coinlerde yeterli veriyle eksi). Az veri ceza sayılmaz.
   "Futures Will Launch" duyurusu hemen bildirilir. Coin spotta zaten varsa 2 saat izlenir (tur "listeleme"):
   fiyat yükselir ve grafik teyit ederse LONG. Yoksa yalnız bilgi. Geçmiş 60 günün duyurularıyla aynı kural
   denenir (learn_listings); zarar ettirdiği kanıtlanırsa durdurulur.
+
+## Sabit %1 stop / %3 hedef denemesi (kullanıcı isteği, sonra çıkarılabilir)
+`sabit_stop_pct` / `sabit_hedef_pct` (0 = kapalı). Açıkken plan_from stop'u girişten tam %1, hedefi tam %3 koyar;
+hedef 1 = hedef 2 olduğu için tamamı %3'te kapanır, iz süren stop kullanılmaz. Başa baş ≈ %28 kazanma (komisyonla).
+Geçmiş veri denemesi her vadede ve pump/dump'ta (%0,3 kayma ile) bunu şimdiki ayarla yan yana gösterir
+(fixed_test). Ayrıca ayar varyantıdır: iki ayrı dönemde de anlamlı daha iyiyse bot kendisi geçer; kötüleşirse kapatır.
+Kaldırmak için: VARIANTS'tan ("sabit", ...) satırları ve fixed_test çağrıları silinir.
