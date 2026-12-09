@@ -83,3 +83,7 @@ hedef 1 = hedef 2 olduğu için tamamı %3'te kapanır, iz süren stop kullanıl
 Geçmiş veri denemesi her vadede ve pump/dump'ta (%0,3 kayma ile) bunu şimdiki ayarla yan yana gösterir
 (fixed_test). Ayrıca ayar varyantıdır: iki ayrı dönemde de anlamlı daha iyiyse bot kendisi geçer; kötüleşirse kapatır.
 Kaldırmak için: VARIANTS'tan ("sabit", ...) satırları ve fixed_test çağrıları silinir.
+**Gölge deneme (canlı):** geriye bakış (replay.py) her kapanan gerçek sinyali bir de "sabit %1 stop / %3 hedef"
+ile oynatır (sabit_1_3). Daha önce oynatılmış sinyaller de bir kez yeniden oynatılır. Özet hem bütün sinyaller
+hem yalnız pump'ta long sinyalleri için ayrı satır verir (gerçekte ort. R / sabitle ort. R). En az 15 sinyalde
+şans payı dışında fark çıkarsa bir kez bildirilir. Davranışı değiştirmez; karar kullanıcıyla birlikte verilir.

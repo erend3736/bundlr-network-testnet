@@ -406,3 +406,32 @@ def test_fixed_one_percent_stop_three_percent_target():
     v = backtest._variant(rule_params.DEFAULTS, "sabit", (1.0, 3.0), "kisa")
     assert v["sabit_stop_pct"] == 1.0 and v["sabit_hedef_pct"] == 3.0
     print(line)
+
+
+def test_shadow_fixed_stop_for_pump_signals(tmp_path):
+    """Gölge deneme: gerçek pump sinyalleri sabit %1 stop / %3 hedefle de oynatılır, ayrı özetlenir."""
+    import json
+    from analist import replay
+    kb = KnowledgeBase(tmp_path / "sh.db")
+    t0 = pd.Timestamp("2026-12-01T10:00:00Z")
+    idx = pd.date_range(t0, periods=40, freq="5min", tz="UTC")
+    close = np.array([100.0] * 3 + list(np.linspace(100.2, 104, 37)))   # sürekli yükseliş: %3'e ulaşır
+    df = pd.DataFrame({"open": close, "high": close + 0.1, "low": close - 0.1, "close": close, "volume": 1.0},
+                      index=idx)
+    sid = kb.add_signal(sembol="X/USDT", yon="long", mod="kural", zaman_dilimi="5m", olusturma_fiyati=100.0,
+                        giris_alt=99.9, giris_ust=100.1, stop=97.0, hedef1=103.6, hedef2=106.0, guven=0.5,
+                        gerekce="t", bitis=(t0 + pd.Timedelta(hours=3)).isoformat(), olusturma=t0.isoformat(),
+                        kurulum="kural|pump|long|puan_orta|rsi_normal")
+    res = replay.replay_signal(kb.signal(sid), df, pd.Timedelta("5min"))
+    assert "sabit_1_3" in res and res["gercek"] + res["sabit_1_3"] > 2.5   # sabitte %3 hedef = ~+2.9R
+    # 15 pump sinyalinde sabit daha iyi çıkarsa ayrı bir ders olarak bildirilir
+    for i in range(15):
+        k = kb.add_signal(sembol="X/USDT", yon="long", mod="kural", zaman_dilimi="5m", olusturma_fiyati=100.0,
+                          giris_alt=99.9, giris_ust=100.1, stop=97.0, hedef1=103.6, hedef2=106.0, guven=0.5,
+                          gerekce="t", bitis=t0.isoformat(), olusturma=t0.isoformat(),
+                          kurulum="kural|pump|long|puan_orta|rsi_normal")
+        kb.update_signal(k, durum="kapandi", geriye_bakis=json.dumps(res | {"sabit_1_3": res["sabit_1_3"] + 0.01 * i}))
+    changes = replay.summarize(kb)
+    summary = kb.setting(replay.SUMMARY_KEY)
+    assert "pump'ta long'da sabit %1 stop / %3 hedef olsaydı" in summary and "sabitle" in summary
+    assert any("pump'ta long'da sabit" in c and "daha iyi" in c for c in changes)
