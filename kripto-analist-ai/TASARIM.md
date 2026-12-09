@@ -94,3 +94,15 @@ ilerler, mesaj atmaz, istatistiklere/öğrenmeye karışmaz. /sanal'da iki ayrı
 ikizi olan sinyaller sayılır; ayrıca yalnız pump & dump satırı.
 Açılışta ve /sanal'da ikizi olmayan açık sinyallere ikiz eklenir (tracker.backfill_shadows); zaten girilmiş
 olanda ikiz aynı giriş fiyatından başlar ve girişten bu yana mumlar oynatılır. /sanal sade: her kasa tek satır.
+
+## Trend takibi ve funding arbitrajı (ücretsiz)
+- **Trend takibi (trend.py):** 10 büyük coin (BTC, ETH, SOL, BNB, XRP, DOGE, ADA, AVAX, LINK, LTC), 4 saatlik.
+  Giriş: mum son 55 mumun en yükseğinin üstünde kapanır (yeni kırılım) ve fiyat günlük EMA200 üstünde → LONG
+  (tersi SHORT). Stop 3 ATR; sabit hedef yok: `iz_bastan=1` ile stop girişten itibaren 3 ATR geriden gelir
+  (tracker). En fazla 60 gün, en fazla 2x. 4 saatlik mum kapandıktan 3 dk sonra taranır (trend_job).
+  Geçmiş veride ~3 yıl denenir (kurulum kural|trend|..., karar gecmis_strateji_trend); kanıtlanmış zararda durur.
+- **Funding arbitrajı (funding.py):** sanal cüzdan (100$). En likit 20 coinde fonlaması en yüksek olan ≥ %0,02/8s
+  ise spot al + aynı miktar vadeli short (pozisyon = cüzdanın yarısı); fonlama eksiye dönünce çık. Masraf %0,3.
+  Saatte bir güncellenir (funding_job), yalnız açılış/kapanışta mesaj. Son 180 günün gerçek fonlama ödemeleriyle
+  aynı kural denenir (rotate); zararlıysa yeni pozisyon açılmaz. Baz farkı ve borsa riski hesaba katılmadı.
+- Grid bot ve market making/HFT kurulmadı: grid sert trendde ciddi zarar eder, HFT fonlarla yarışamaz.

@@ -490,3 +490,79 @@ def test_backfill_open_signals_into_ab(tmp_path, monkeypatch):
     g = kb.db.execute("SELECT * FROM golge WHERE ana_id=?", (sid,)).fetchone()
     assert g["durum"] == "kapandi" and abs(g["r_katsayi"] - 3.0) < 0.01 and abs(g["stop"] - 49.5) < 1e-9
     assert tracker.backfill_shadows(kb) == 0                   # ikinci kez eklemez
+
+
+def _trend_data(n=1600, seed=7):
+    """Yatay → güçlü yükseliş → düşüş: 4 saatlik + günlük yapay veri."""
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2025-01-01", periods=n, freq="4h", tz="UTC")
+    drift = np.r_[np.zeros(n // 2), np.full(n // 4, 0.004), np.full(n - n // 2 - n // 4, -0.003)]
+    close = 100 * np.exp(np.cumsum(drift + rng.normal(0, 0.01, n)))
+    openp = np.r_[close[0], close[:-1]]
+    df = pd.DataFrame({"open": openp, "high": np.maximum(openp, close) * 1.004,
+                       "low": np.minimum(openp, close) * 0.996, "close": close, "volume": 1.0}, index=idx)
+    dfd = df.resample("1D").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    return df, dfd
+
+
+def test_trend_following_breakout_and_trailing(tmp_path):
+    from analist import trend
+    df, dfd = _trend_data()
+    ind = trend.indicators(df, dfd)
+    sigs = [trend.signal_at(ind, i) for i in range(len(ind))]
+    assert "long" in sigs
+    # günlük EMA200 yalnız kapanmış günlerden: ilk 200 günde trend filtresi yok → işlem yok
+    first = next(i for i, x in enumerate(sigs) if x)
+    assert ind.index[first] >= dfd.index[0] + pd.Timedelta(days=1)
+    trades = trend.simulate("BTC/USDT", df, dfd)
+    assert trades and all(t["kurulum"].startswith("kural|trend|") for t in trades)
+    assert max(t["r"] for t in trades) > 3            # güçlü trendde iz süren stop büyük kazancı taşıdı
+    kb = KnowledgeBase(tmp_path / "tr.db")
+    lines = trend.learn(kb, [], {"BTC/USDT": (df, dfd)})
+    assert "Trend takibi" in lines[0] and kb.backtest_rows("trend")
+    p = trend.plan("BTC/USDT", "long", 100.0, 2.0, datetime.now(timezone.utc))
+    assert p["iz_bastan"] == 1 and abs(p["stop"] - 94.0) < 1e-9 and p["hedef1"] > 300 and p["kaldirac"] <= 2
+
+
+def test_tracker_trails_from_entry_when_iz_bastan():
+    from analist import tracker
+    now = datetime.now(timezone.utc)
+    s = {"yon": "long", "durum": "aktif", "giris_fiyati": 100.0, "stop": 94.0, "stop_guncel": 94.0,
+         "hedef1": 400.0, "hedef2": 400.0, "tp1_vuruldu": 0, "iz_mesafe": 6.0, "iz_bastan": 1,
+         "giris_alt": 99.8, "giris_ust": 100.2, "bitis": (now + timedelta(days=5)).isoformat()}
+    for price in (104, 110, 120):
+        for _, upd in tracker.step(s, price, price - 1, price, now):
+            s = s | upd
+    assert s["stop_guncel"] == 114.0 and not s["tp1_vuruldu"]
+    ev = tracker.step(s, 115, 113.5, 113.5, now)
+    closed = [u for k, u in ev if u.get("durum") == "kapandi"]
+    assert closed and abs(closed[0]["r_katsayi"] - 14 / 6) < 0.01   # tamamı iz süren stopta
+
+
+def test_funding_arbitrage_backtest_and_wallet(tmp_path):
+    from analist import funding
+    h = 8 * 3600 * 1000
+    series = {"A/USDT": [(i * h, 0.05 if i < 30 else -0.01) for i in range(60)],
+              "B/USDT": [(i * h, 0.01) for i in range(60)]}
+    res = funding.rotate(series)
+    assert res["islemler"][0]["sembol"] == "A/USDT" and res["islemler"][0]["odeme"] >= 29
+    # 30 ödeme × %0,05 × 50$ ≈ 0,75$ − masraf 0,15$ (−1 eksi ödeme ≈ 0,005$)
+    assert 100.5 < res["kasa"] < 100.7
+    kb = KnowledgeBase(tmp_path / "fw.db")
+    lines = funding.learn(kb, [], series)
+    assert "Funding arbitrajı" in lines[0] and "100$ →" in lines[1]
+    # canlı cüzdan: giriş → tahsilat → fonlama eksiye dönünce çıkış
+    w = funding.load(kb)
+    msgs = funding.step_wallet(w, 0, {"A/USDT": 0.06, "B/USDT": 0.01}, None)
+    assert w["poz"]["sembol"] == "A/USDT" and "spot AL" in msgs[0]
+    funding.step_wallet(w, 3 * h, {"A/USDT": 0.05}, [(h, 0.06), (2 * h, 0.05), (3 * h, 0.05)])
+    assert abs(w["poz"]["toplanan"] - 50 * 0.16 / 100) < 1e-6
+    msgs = funding.step_wallet(w, 4 * h, {"A/USDT": -0.02}, [(4 * h, -0.02)])
+    assert w["poz"] is None and "kapattım" in msgs[0]
+    # 3 ödeme (+0,08$) − 1 eksi ödeme (−0,01$) − masraf (0,15$): kısa tutunca masraf kazancı yer
+    assert abs(w["kasa"] - (100 - 0.15 + 0.08 - 0.01)) < 1e-6
+    funding.save(kb, w)
+    assert "Funding cüzdanı" in funding.line(kb)
+    # düşük fonlamada girmez
+    w2 = {"kasa": 100.0, "poz": None, "islemler": [], "baslangic": None}
+    assert funding.step_wallet(w2, 0, {"B/USDT": 0.01}, None) == [] and w2["poz"] is None

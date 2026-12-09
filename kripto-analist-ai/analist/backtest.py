@@ -831,7 +831,7 @@ STRATEGIES = {"kisa": ("anlik", "pump", "dump", "cekilme", "dip"), "orta": ("ort
 STRATEGY_NAME = {"anlik": "anlık kural", "pump": "pump'ta long", "dump": "dump'ta short",
                  "cekilme": "geri çekilmede giriş", "dip": "sert düşüş sonrası dipten alım",
                  "haber": "haber + grafik teyidi", "orta": "orta vade", "uzun": "uzun vade",
-                 "listeleme": "listeleme duyurusu"}
+                 "listeleme": "listeleme duyurusu", "trend": "trend takibi"}
 
 
 def strategy_ok(kb: KnowledgeBase, tur: str) -> bool:
@@ -845,7 +845,7 @@ def mode_ok(kb: KnowledgeBase, mode: str) -> bool:
 
 
 def learn(kb: KnowledgeBase, data: dict | None = None, force: bool = False,
-          modes: tuple[str, ...] = ("kisa", "orta", "uzun", "haber", "listeleme", "olay")) -> tuple[str, list[str]] | None:
+          modes: tuple[str, ...] = ("kisa", "orta", "uzun", "trend", "fonlama", "haber", "listeleme", "olay")) -> tuple[str, list[str]] | None:
     """Geçmiş veride dene ve öğren (günde bir, ücretsiz). (tam özet, önemli değişiklikler) döner.
     Değişiklik listesi boşsa kullanıcıya bir şey söylenmez (sessiz öğrenme); özet /gecmis ile görülür.
     data verilirse yalnız ilk vade için kullanılır (testler için)."""
@@ -868,6 +868,12 @@ def learn(kb: KnowledgeBase, data: dict | None = None, force: bool = False,
             return learn_news(kb, changes)
         if mode == "listeleme":
             return learn_listings(kb, changes)
+        if mode == "trend":
+            from . import trend
+            return trend.learn(kb, changes)
+        if mode == "fonlama":
+            from . import funding
+            return funding.learn(kb, changes)
         d = data if (data is not None and k == 0) else None
         if mode == "olay":
             d = d or prepare(scanner.volatile_universe(EVENT_SYMBOLS, exclude=set(core())), "olay")

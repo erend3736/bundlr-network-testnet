@@ -81,7 +81,8 @@ def _step_long(s: dict, high: float, low: float, last: float, now: datetime) -> 
             events.append(("tp1", upd))
             s = s | upd
         trail = s.get("iz_mesafe")
-        if s["tp1_vuruldu"] and trail:  # iz süren stop: fiyat lehimize gittikçe stop da arkasından gelir
+        # iz süren stop: fiyat lehimize gittikçe stop da arkasından gelir (trend takibinde girişten itibaren)
+        if (s["tp1_vuruldu"] or s.get("iz_bastan")) and trail:
             new_stop = high - trail
             if new_stop > s["stop_guncel"]:
                 upd = {"stop_guncel": new_stop}

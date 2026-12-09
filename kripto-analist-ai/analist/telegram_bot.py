@@ -28,8 +28,8 @@ from pathlib import Path
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import (agent, backtest, config, guard, learning, library, listing, market_data, market_overview, news, portfolio, pump,
-               replay, report, rule_params, watch,
+from . import (agent, backtest, config, funding, guard, learning, library, listing, market_data, market_overview, news, portfolio, pump,
+               replay, report, rule_params, trend, watch,
                scanner, tracker)
 from .knowledge import KnowledgeBase
 
@@ -123,6 +123,10 @@ YARDIM = """Kripto Analist AI 🤖
    15 dakikada %{p15:g} hareket eden coini hemen bildirir ve kâr fırsatı var mı inceler (en fazla 5x kaldıraç).
 💸 Fonlama (funding) oranına bakar: herkes aynı tarafa yığılmışsa o yöne girmez (toplu likidasyon riski).
 📢 Binance listeleme duyurularını dakikada bir kontrol eder, yeni listelemeyi hemen haber verir.
+📈 Trend takibi: büyük coinlerde (BTC, ETH, SOL…) 4 saatlik yeni kırılımda plan verir; sabit hedef yok,
+   stop fiyatın arkasından gelir. Az sayıda büyük trendi yakalamaya çalışır.
+💸 Funding arbitrajı (sanal cüzdan): fonlaması yüksek coinde spot al + vadeli short; fiyattan bağımsız,
+   8 saatte bir fonlama toplar. /sanal'da görünür.
 ⚡ Anlık fırsat: {anlik}. Güçlü bir LONG veya SHORT kurulumu çıkınca hemen yazar.
 🔔 Sinyalleri Binance'ten {saniye} saniyede bir izler. Fiyat giriş bölgesine gelince "GİR" yazıp
    "Girdin mi?" diye sorar. ✅ Girdim derseniz pozisyonunuzu takip eder; hedefte "ŞİMDİ SAT/KAPAT",
@@ -836,6 +840,48 @@ async def rule_plans(bot, cands: list[dict], mode: str = "kisa") -> None:
         await broadcast(bot, agent.signal_text(sig), entry_buttons(sig["id"]))
 
 
+async def trend_job(context: ContextTypes.DEFAULT_TYPE):
+    """4 saatte bir (mum kapanınca): büyük coinlerde yeni kırılım → trend takibi planı (ücretsiz)."""
+    try:
+        hits = await asyncio.to_thread(trend.scan)
+    except Exception:
+        log.exception("trend taraması hatası")
+        return
+
+    def make(h):
+        k = _kb()
+        if any(s["sembol"] == h["sembol"] for s in k.open_signals()):
+            return None, "o coinde zaten açık işlem var"
+        if not backtest.strategy_ok(k, "trend"):
+            return None, "geçmiş veride trend takibi zarar ettirdi"
+        block = guard.check(k, h["sembol"], h["yon"], mode="uzun")   # yalnız kayıp freni
+        if block:
+            return None, block
+        p = trend.plan(h["sembol"], h["yon"], h["fiyat"], h["atr"], datetime.now(timezone.utc))
+        return k.signal(k.add_signal(**p)), ""
+    for h in hits[:3]:
+        try:
+            sig, _ = await asyncio.to_thread(make, h)
+        except Exception:
+            log.exception("trend planı hatası")
+            continue
+        if sig:
+            await broadcast(context.bot, f"📈 TREND TAKİBİ: {h['sembol']} 4 saatlik grafikte yeni "
+                                         f"{'yükseliş' if h['yon'] == 'long' else 'düşüş'} kırılımı (ücretsiz kural planı):")
+            await broadcast(context.bot, agent.signal_text(sig), entry_buttons(sig["id"]))
+
+
+async def funding_job(context: ContextTypes.DEFAULT_TYPE):
+    """Saatte bir: sanal funding arbitrajı cüzdanını güncelle; yalnız açılış/kapanışta kısa mesaj."""
+    try:
+        msgs = await asyncio.to_thread(lambda: funding.run(_kb()))
+    except Exception:
+        log.exception("funding cüzdanı hatası")
+        return
+    for m in msgs:
+        await broadcast(context.bot, m)
+
+
 async def slow_rule_job(context: ContextTypes.DEFAULT_TYPE):
     """Uzun vade (günlük grafik) ücretsiz tarama: 6 saatte bir."""
     try:
@@ -920,6 +966,7 @@ async def sanal(update: Update, context: ContextTypes.DEFAULT_TYPE):
         diff = r["b"]["kasa"] - r["a"]["kasa"]
         lines.append(f"→ {'🅱️' if diff > 0 else '🅰️'} önde: {abs(diff):.2f}$")
     open_mine = [s for s in kb.open_signals() if s.get("kullanici") == "girdi"]
+    lines += ["", funding.line(kb)]
     if open_mine:
         bal = mine["kasa"]
         parts = []
@@ -1287,6 +1334,11 @@ def main() -> None:
         jq.run_repeating(learn_job, interval=3 * 3600, first=300)   # kitap + öğrenme
         # Pazar 20:00 (Türkiye) = 17:00 UTC; PTB'de 0 = pazar
         jq.run_repeating(slow_rule_job, interval=6 * 3600, first=900, name="uzun-kural")
+        _n = datetime.now(timezone.utc)
+        _next4 = (_n.replace(minute=0, second=0, microsecond=0) + timedelta(hours=4 - _n.hour % 4)
+                  + timedelta(minutes=3))   # 4 saatlik mum kapandıktan 3 dk sonra
+        jq.run_repeating(trend_job, interval=4 * 3600, first=(_next4 - _n).total_seconds(), name="trend")
+        jq.run_repeating(funding_job, interval=3600, first=240, name="fonlama")
         jq.run_daily(weekly_job, time=dtime(17, 0, tzinfo=timezone.utc), days=(0,), name="karne")
         if INSTANT_MINUTES > 0 and INSTANT_MODES:
             jq.run_repeating(instant_job, interval=INSTANT_MINUTES * 60, first=180, name="anlik")

@@ -154,7 +154,8 @@ class KnowledgeBase:
                           ("kullanici_giris", "REAL"), ("kullanici_cikis", "REAL"),
                           ("kaldirac", "REAL NOT NULL DEFAULT 1"), ("kurulum", "TEXT"),
                           ("stop_sonrasi", "TEXT"), ("iz_mesafe", "REAL"),
-                          ("geriye_bakis", "TEXT"), ("fonlama", "REAL")):
+                          ("geriye_bakis", "TEXT"), ("fonlama", "REAL"),
+                          ("iz_bastan", "INTEGER NOT NULL DEFAULT 0")):
             if name not in cols:
                 self.db.execute(f"ALTER TABLE sinyaller ADD COLUMN {name} {ddl}")
         bt_cols = {r["name"] for r in self.db.execute("PRAGMA table_info(gecmis_deneme)")}
@@ -348,11 +349,11 @@ class KnowledgeBase:
     def add_signal(self, **s) -> int:
         cur = self.db.execute(
             "INSERT INTO sinyaller(sembol, yon, mod, zaman_dilimi, olusturma, bitis, olusturma_fiyati, giris_alt,"
-            " giris_ust, stop, stop_guncel, hedef1, hedef2, guven, gerekce, kaldirac, kurulum, iz_mesafe, fonlama) VALUES (:sembol,"
+            " giris_ust, stop, stop_guncel, hedef1, hedef2, guven, gerekce, kaldirac, kurulum, iz_mesafe, fonlama, iz_bastan) VALUES (:sembol,"
             " :yon, :mod, :zaman_dilimi, :olusturma, :bitis, :olusturma_fiyati, :giris_alt, :giris_ust, :stop, :stop,"
-            " :hedef1, :hedef2, :guven, :gerekce, :kaldirac, :kurulum, :iz_mesafe, :fonlama)",
+            " :hedef1, :hedef2, :guven, :gerekce, :kaldirac, :kurulum, :iz_mesafe, :fonlama, :iz_bastan)",
             {"olusturma": now_iso(), "yon": "long", "kaldirac": 1, "kurulum": None, "iz_mesafe": None,
-             "fonlama": None, **s},
+             "fonlama": None, "iz_bastan": 0, **s},
         )
         self.db.commit()
         try:
